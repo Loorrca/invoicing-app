@@ -15,7 +15,7 @@ function emptyLigne() {
 }
 
 function emptyClientDraft() {
-  return { nom: "", code: "", adresse: "" };
+  return { nom: "", code: "", adresse: "", matriculeFiscal: "" };
 }
 
 // Formulaire de bon de livraison : exactement le meme principe que
@@ -179,6 +179,7 @@ export default function NewBonLivraison({ editingId, activeCompanyId, onSaved, o
     const created = await window.api.addClient({
       nom,
       adresse: newClientDraft.adresse.trim(),
+      matriculeFiscal: newClientDraft.matriculeFiscal.trim(),
     });
     setClients((cs) => [...cs, created].sort((a, b) => a.nom.localeCompare(b.nom, "fr")));
     setClientId(created.id);
@@ -196,7 +197,13 @@ export default function NewBonLivraison({ editingId, activeCompanyId, onSaved, o
     setStatus(null);
 
     const client = selectedClient
-      ? { id: selectedClient.id, nom: selectedClient.nom, code: selectedClient.code, adresse: selectedClient.adresse }
+      ? {
+          id: selectedClient.id,
+          nom: selectedClient.nom,
+          code: selectedClient.code,
+          adresse: selectedClient.adresse,
+          matriculeFiscal: selectedClient.matriculeFiscal || "",
+        }
       : clientFallback;
     if (!client || (typeof client === "object" && !client.nom) || (typeof client === "string" && !client.trim())) {
       setStatus({ kind: "error", text: "Choisissez un client." });
@@ -295,11 +302,14 @@ export default function NewBonLivraison({ editingId, activeCompanyId, onSaved, o
                 placeholder={clientFallbackLabel || "Choisir un client..."}
               />
             </label>
-            {clientPreview && (clientPreview.code || clientPreview.adresse) && (
+            {clientPreview && (clientPreview.code || clientPreview.adresse || clientPreview.matriculeFiscal) && (
               <p className="field-hint">
                 {clientPreview.code ? `Code : ${clientPreview.code}` : ""}
                 {clientPreview.code && clientPreview.adresse ? " · " : ""}
                 {clientPreview.adresse ? clientPreview.adresse : ""}
+                {clientPreview.matriculeFiscal
+                  ? `${clientPreview.code || clientPreview.adresse ? " · " : ""}MF : ${clientPreview.matriculeFiscal}`
+                  : ""}
               </p>
             )}
           </div>
@@ -425,6 +435,14 @@ export default function NewBonLivraison({ editingId, activeCompanyId, onSaved, o
                 type="text"
                 value={newClientDraft.adresse}
                 onChange={(e) => setNewClientDraft((d) => ({ ...d, adresse: e.target.value }))}
+              />
+            </label>
+            <label>
+              Matricule fiscal (optionnel)
+              <input
+                type="text"
+                value={newClientDraft.matriculeFiscal}
+                onChange={(e) => setNewClientDraft((d) => ({ ...d, matriculeFiscal: e.target.value }))}
               />
             </label>
             <p className="field-hint">Le code client est attribue automatiquement (3 chiffres).</p>

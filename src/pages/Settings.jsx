@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 const EMPTY = {
   company_name: "",
   address: "",
+  postal_code: "",
   rne: "",
   tax_id: "",
   tel_fax: "",
@@ -278,15 +279,6 @@ export default function Settings({ activeCompany, onSaved }) {
             />
           </label>
           <label>
-            RNE
-            <input
-              type="text"
-              value={values.rne}
-              onChange={(e) => update("rne", e.target.value)}
-              placeholder="Registre National des Entreprises"
-            />
-          </label>
-          <label>
             Matricule fiscal
             <input
               type="text"
@@ -345,6 +337,19 @@ export default function Settings({ activeCompany, onSaved }) {
             value={values.address}
             onChange={(e) => update("address", e.target.value)}
           />
+        </label>
+
+        <label className="full">
+          Code postal
+          <input
+            type="text"
+            value={values.postal_code}
+            onChange={(e) => update("postal_code", e.target.value)}
+            placeholder="Ex. 1029 Tunis"
+          />
+          <span className="field-hint">
+            Affiche sur sa propre ligne, juste sous l'adresse, sur la facture.
+          </span>
         </label>
 
         <label className="full">

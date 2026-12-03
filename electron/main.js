@@ -739,11 +739,25 @@ async function remplirEspaceRestant(win) {
     await win.webContents.executeJavaScript(`
       (function () {
         var MM_EN_PX = 96 / 25.4;
-        var margeBasVoulueMm = 15; // espace blanc voulu en bas de page, pas plus
+        // Facture TEXBANNER (gabarit "classic") : marge basse @page de 7mm
+        // seulement et plus de pied de page (demande du 3/12/2026), les
+        // encadres banque/signature descendent jusqu'en bas -> on remplit
+        // jusqu'a 297 - 14 - 7 = 276mm, moins 1mm de securite (meme marge que
+        // le min-height 275mm de .variant-classic dans invoiceTemplate.js).
+        var estClassic = document.body.classList.contains("variant-classic");
+        var margeBasVoulueMm = estClassic ? 8 : 15; // espace blanc voulu en bas de page, pas plus
         var hauteurImprimablePx = (297 - 14 - margeBasVoulueMm) * MM_EN_PX; // A4 - marge haut (14mm) - marge bas voulue
         var margeSecuritePx = 0;
         var tbody = document.querySelector("table.lignes tbody");
         if (!tbody) return { ajoutees: 0 };
+        // Le gabarit "classic" force une hauteur minimale d'une page entiere
+        // (ancrage du bloc du bas, voir invoiceTemplate.js) : scrollHeight
+        // vaudrait toujours au moins cette hauteur, la boucle ci-dessous
+        // retirerait alors toutes les lignes vides sans jamais en rajouter.
+        // On neutralise ce minimum le temps de mesurer le contenu reel, puis
+        // on le retablit a la fin (l'eventuel reste, plus petit qu'une
+        // ligne, se loge au-dessus du bloc du bas).
+        if (estClassic) document.body.style.minHeight = "0px";
         function estLigneVide(tr) {
           var desig = tr.querySelector(".designation");
           return !!desig && desig.textContent.replace(/\\u00a0/g, "").trim() === "";
@@ -789,6 +803,7 @@ async function remplirEspaceRestant(win) {
           }
           ajoutees++;
         }
+        if (estClassic) document.body.style.minHeight = "";
         return { ajoutees: ajoutees };
       })();
     `);
@@ -997,7 +1012,7 @@ function companySnapshotPourRegeneration(record) {
   const companyActuelle = getCompanyById(record.companyId);
   const logoActuel = companyActuelle?.logo_data_url || "";
   const qrActuel = companyActuelle?.qr_data_url || "";
-  const CHAMPS_IDENTITE = ["company_name", "address", "rne", "tax_id", "tel_fax", "phone", "email", "rib", "siege"];
+  const CHAMPS_IDENTITE = ["company_name", "address", "postal_code", "rne", "tax_id", "tel_fax", "phone", "email", "rib", "siege"];
   const company = { ...(record.company || {}) };
   for (const champ of CHAMPS_IDENTITE) {
     if (!company[champ] && companyActuelle?.[champ]) company[champ] = companyActuelle[champ];

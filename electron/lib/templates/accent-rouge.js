@@ -33,7 +33,7 @@ function formatDate(d) {
 }
 
 /**
- * @param {object} company  { company_name, address, rne, tax_id, phone, email, rib, logo_data_url }
+ * @param {object} company  { company_name, address, tax_id, phone, email, rib, logo_data_url }
  * @param {object} invoice  { numero, date, client, bonCommande, bonLivraison, lignes, avecFodec }
  */
 function renderInvoiceHtml(company = {}, invoice = {}) {
@@ -185,7 +185,6 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
         <p class="name">${escapeHtml(company.company_name)}</p>
         <p class="meta">
           ${company.address ? escapeHtml(company.address) + "<br/>" : ""}
-          ${company.rne ? "RNE : " + escapeHtml(company.rne) + "<br/>" : ""}
           ${company.tax_id ? "Matricule Fiscal : " + escapeHtml(company.tax_id) + "<br/>" : ""}
           ${company.phone ? "Tel : " + escapeHtml(company.phone) + " " : ""}${company.email ? escapeHtml(company.email) : ""}
         </p>

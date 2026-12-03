@@ -22,4 +22,12 @@ function adresseClient(client) {
   return client.adresse || "";
 }
 
-module.exports = { nomClient, codeClient, adresseClient };
+// Matricule fiscal du client (ajoute le 3/12/2026, optionnel). Absent des
+// instantanes enregistres avant cette date : renvoie alors "" et la ligne
+// "MF : ..." n'apparait simplement pas sur la facture/le bon de livraison.
+function matriculeFiscalClient(client) {
+  if (!client || typeof client === "string") return "";
+  return client.matriculeFiscal || "";
+}
+
+module.exports = { nomClient, codeClient, adresseClient, matriculeFiscalClient };

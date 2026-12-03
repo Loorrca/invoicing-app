@@ -1,7 +1,7 @@
 "use strict";
 
 const { montantEnLettresDT } = require("./numberToWords");
-const { nomClient, codeClient, adresseClient } = require("./clientDisplay");
+const { nomClient, codeClient, adresseClient, matriculeFiscalClient } = require("./clientDisplay");
 const { TAUX_TVA, TAUX_FODEC } = require("./taxRates");
 
 function escapeHtml(str) {
@@ -109,7 +109,7 @@ function calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc) {
  * Produit le HTML imprimable d'une facture (letterhead + tableau + totaux
  * + montant en toutes lettres), pret a etre transforme en PDF.
  *
- * @param {object} company  { company_name, address, rne, tax_id, tel_fax, phone, email, rib, siege, logo_data_url, qr_data_url, invoice_template }
+ * @param {object} company  { company_name, address, postal_code, tax_id, tel_fax, phone, email, rib, siege, logo_data_url, qr_data_url, invoice_template }
  *   `tel_fax` et `phone` (affiche "Mob") sont tous les deux optionnels et
  *   independants — certaines entreprises (ex. MASTERFLAG) n'ont pas de
  *   tel/fax, seulement un mobile. `siege` est le nom du siege/agence de la
@@ -185,6 +185,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
   const nom = nomClient(invoice.client);
   const code = codeClient(invoice.client);
   const adresse = adresseClient(invoice.client);
+  const mfClient = matriculeFiscalClient(invoice.client);
 
   // Recapitulatif des totaux : inchange sur "classic" (bloc vertical, QR a
   // gauche quand il y en a un). Sur "lignes", P.T.H.T/FODEC/T.V.A/Timbre
@@ -229,7 +230,14 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
 <meta charset="utf-8" />
 <title>Facture ${escapeHtml(invoice.numero || "")}</title>
 <style>
-  @page { size: A4; margin: 14mm 12mm; }
+  /* Marge basse de page reduite a 7mm sur le gabarit "classic" (TEXBANNER
+     uniquement - demande du 3/12/2026) pour que le pied de page (bloc
+     lettres/signature/"TEXBANNER") vienne finir a environ 0,7cm du bord bas
+     reel de la feuille A4, au lieu des 14mm habituels. "lignes" (MASTERFLAG)
+     garde sa marge basse 14mm d'origine, inchangee. Voir aussi
+     .variant-classic plus bas, dont la hauteur minimale est calculee a
+     partir de cette meme marge. */
+  @page { size: A4; margin: 14mm 12mm ${variant === "classic" ? "7mm" : "14mm"} 12mm; }
   * {
     box-sizing: border-box;
     /* Sans cette ligne, certains pilotes d'imprimante (notamment sous
@@ -263,6 +271,10 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
   .invoice-meta { text-align: right; }
   .invoice-meta .title {
     font-size: 16pt; font-weight: 700; letter-spacing: 0.5px;
+    margin: 0 0 1mm;
+  }
+  .invoice-meta .numero {
+    font-size: 13pt; font-weight: 700; letter-spacing: 0.3px;
     margin: 0 0 2mm;
   }
   .invoice-meta .line { font-size: 10.5pt; margin: 0.5mm 0; }
@@ -343,6 +355,87 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
   }
   .bottom-block { break-inside: avoid; page-break-inside: avoid; }
   table.lignes tr { break-inside: avoid; page-break-inside: avoid; }
+  /* Gabarit "classic" (TEXBANNER uniquement) : logo plus grand (nouveau logo
+     complet icone+texte+accroche, format plus large qu'avant - cf. demande
+     du 3/12/2026), deux couleurs de la charte (rouge/marine, reprises du
+     logo) en touches limitees (en-tete du tableau, encadre TOTAL/NET A
+     PAYER, "FACTURE"/N°), et ancrage du bloc du bas (lettres/signature/pied
+     de page) au bas exact de la page imprimable, meme quand le tableau
+     d'articles ne la remplit pas entierement (voir .variant-classic en
+     flex/margin-top:auto plus bas) - ne concerne QUE ce gabarit, "lignes"
+     (MASTERFLAG) reste strictement inchange, toujours sans couleur. */
+  .variant-classic .company img {
+    /* Nouveau logo complet (icone + TEXBANNER + accroche), ratio ~2,2:1 -
+       boite proportionnee a ce ratio (contrairement a l'ancienne 45/22,
+       trop etroite) pour l'afficher nettement plus grand sans le deformer. */
+    max-height: 30mm;
+    max-width: 66mm;
+  }
+  .variant-classic table.lignes th {
+    background: #0c1d40;
+  }
+  .variant-classic .invoice-meta .title {
+    color: #0c1d40;
+  }
+  /* Trait sous l'en-tete (entre l'en-tete et les encadres client/references)
+     en rouge de la charte au lieu du noir (demande du 3/12/2026). */
+  .variant-classic .letterhead {
+    border-bottom-color: #d20a14;
+  }
+  /* N° de facture en noir (plus en rouge) et date plus grande et plus
+     visible (demande du 3/12/2026). */
+  .variant-classic .invoice-meta .numero {
+    color: #000;
+  }
+  .variant-classic .invoice-meta .line {
+    font-size: 12.5pt;
+    font-weight: 600;
+  }
+  .variant-classic .totaux tr.ttc td,
+  .variant-classic .totaux tr.net td {
+    border-top: 2px solid #d20a14;
+    color: #0c1d40;
+  }
+  /* Encadres "Coordonnees bancaires"/"Cachet et signature" agrandis (demande
+     du 3/12/2026 : "make the stamp and signature both longer to the
+     bottom") - les deux gardent la meme hauteur l'un que l'autre (ligne flex
+     en stretch, voir .signature-row), seul le minimum commun change. */
+  .variant-classic .signature-box {
+    min-height: 42mm;
+  }
+  /* Plus de pied de page (trait + nom de l'entreprise) sur ce gabarit
+     (demande du 3/12/2026) : les encadres prennent sa place et descendent
+     jusqu'en bas de la zone imprimable, sans marge sous eux. */
+  .variant-classic .signature-row {
+    margin-bottom: 0;
+  }
+  /* Ancre le bloc du bas (lettres/signature/pied de page) au bas exact de la
+     page imprimable d'une facture TEXBANNER, meme quand le tableau
+     d'articles (meme complete par main.js, voir remplirEspaceRestant) ne
+     remplit pas tout a fait la page : le corps devient une colonne flex
+     dont la hauteur minimale est (volontairement un peu moins que) la
+     hauteur imprimable d'une page A4 (297mm - 14mm en haut - 7mm en bas,
+     @page ci-dessus : marge basse volontairement reduite a 7mm sur ce
+     gabarit, demande du 3/12/2026, pour que le pied de page ne finisse qu'a
+     environ 0,7cm du bord bas reel de la feuille), et .bottom-block se
+     pousse tout seul en bas via margin-top:auto - l'espace restant se
+     retrouve ainsi toujours AU-DESSUS du bloc du bas (invisible, entre les
+     totaux et "Arretee la presente facture..."), jamais en dessous. 275mm
+     plutot que les 276mm imprimables pile : une marge de securite de 1mm
+     est necessaire, sinon le moindre arrondi de rendu fait deborder une
+     facture par ailleurs tenant sur une page sur une 2e page quasi vide
+     (meme probleme deja rencontre et corrige avec l'ancienne marge basse de
+     14mm, voir historique). Sans effet si le contenu deborde deja sur une
+     2e page pour une vraie raison (facture a beaucoup de lignes), cas deja
+     gere ailleurs, inchange ici. */
+  .variant-classic {
+    display: flex;
+    flex-direction: column;
+    min-height: 275mm;
+  }
+  .variant-classic .bottom-block {
+    margin-top: auto;
+  }
   /* Gabarit "lignes" (deuxieme entreprise) : meme en-tete/logo, memes
      donnees, mais une presentation en grille/lignes pleines plutot que les
      aplats du gabarit "classic" — coins carres au lieu d'arrondis, tableau
@@ -439,7 +532,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
   }
 </style>
 </head>
-<body class="${variant === "lignes" ? "variant-lignes" : ""}">
+<body class="${variant === "lignes" ? "variant-lignes" : "variant-classic"}">
   <div class="letterhead">
     <div class="company">
       ${company.logo_data_url
@@ -449,7 +542,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
         <p class="name">${escapeHtml(company.company_name)}</p>
         <p class="meta">
           ${company.address ? escapeHtml(company.address) + "<br/>" : ""}
-          ${company.rne ? "RNE : " + escapeHtml(company.rne) + "<br/>" : ""}
+          ${company.postal_code ? escapeHtml(company.postal_code) + "<br/>" : ""}
           ${company.tax_id ? "Matricule Fiscal : " + escapeHtml(company.tax_id) + "<br/>" : ""}
           ${telMobLine ? telMobLine + "<br/>" : ""}
           ${company.email ? escapeHtml(company.email) : ""}
@@ -457,7 +550,8 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
       </div>
     </div>
     <div class="invoice-meta">
-      <p class="title">FACTURE N&deg; ${escapeHtml(invoice.numero || "")}</p>
+      <p class="title">FACTURE</p>
+      <p class="numero">N&deg; ${escapeHtml(invoice.numero || "")}</p>
       <p class="line">Tunis, le ${formatDate(invoice.date)}</p>
     </div>
   </div>
@@ -467,6 +561,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
       <p class="label">Client</p>
       <p class="value" dir="${dirAuto(nom)}">${escapeHtml(nom)}</p>
       ${code ? `<p class="sub">Code client : ${escapeHtml(code)}</p>` : ""}
+      ${mfClient ? `<p class="sub">MF : ${escapeHtml(mfClient)}</p>` : ""}
       ${adresse ? `<p class="sub" dir="${dirAuto(adresse)}">${escapeHtml(adresse)}</p>` : ""}
     </div>
     ${(invoice.bonCommande || bonsLivraison.length) ? `
@@ -513,9 +608,10 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
       </div>
     </div>
 
+    ${variant === "lignes" ? `
     <div class="footer">
       ${escapeHtml(company.company_name)}
-    </div>
+    </div>` : ""}
   </div>
 </body>
 </html>`;

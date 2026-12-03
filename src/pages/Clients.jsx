@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { correspondTranslitteration } from "../utils/translitteration.js";
 
 function emptyDraft() {
-  return { nom: "", code: "", adresse: "" };
+  return { nom: "", code: "", adresse: "", matriculeFiscal: "" };
 }
 
 export default function Clients() {
@@ -34,6 +34,7 @@ export default function Clients() {
       (c.nom || "").toLowerCase().includes(q) ||
       (c.code || "").toLowerCase().includes(q) ||
       (c.adresse || "").toLowerCase().includes(q) ||
+      (c.matriculeFiscal || "").toLowerCase().includes(q) ||
       // Recherche translitteree : retrouve "بلدية التضامن" en tapant
       // "tadhamen"/"tadamen", "المستشفى ... سنان" en tapant "sinan", etc.
       correspondTranslitteration(c.nom, query)
@@ -46,7 +47,11 @@ export default function Clients() {
     const nom = addDraft.nom.trim();
     if (!nom) return;
     try {
-      const created = await window.api.addClient({ nom, adresse: addDraft.adresse.trim() });
+      const created = await window.api.addClient({
+        nom,
+        adresse: addDraft.adresse.trim(),
+        matriculeFiscal: addDraft.matriculeFiscal.trim(),
+      });
       setAddDraft(emptyDraft());
       setShowAdd(false);
       await refresh();
@@ -58,7 +63,12 @@ export default function Clients() {
 
   function startEdit(c) {
     setEditingId(c.id);
-    setEditDraft({ nom: c.nom || "", code: c.code || "", adresse: c.adresse || "" });
+    setEditDraft({
+      nom: c.nom || "",
+      code: c.code || "",
+      adresse: c.adresse || "",
+      matriculeFiscal: c.matriculeFiscal || "",
+    });
   }
 
   async function handleSaveEdit(id) {
@@ -66,7 +76,12 @@ export default function Clients() {
     const nom = editDraft.nom.trim();
     if (!nom) return;
     try {
-      await window.api.updateClient(id, { nom, code: editDraft.code.trim(), adresse: editDraft.adresse.trim() });
+      await window.api.updateClient(id, {
+        nom,
+        code: editDraft.code.trim(),
+        adresse: editDraft.adresse.trim(),
+        matriculeFiscal: editDraft.matriculeFiscal.trim(),
+      });
       setEditingId(null);
       await refresh();
     } catch (err) {
@@ -88,7 +103,7 @@ export default function Clients() {
         <div>
           <h1>Clients</h1>
           <p className="subtitle">
-            Catalogue des clients : nom, code et adresse. Ces fiches sont proposees lors de la creation d&apos;une
+            Catalogue des clients : nom, code, adresse et matricule fiscal. Ces fiches sont proposees lors de la creation d&apos;une
             facture et reprises telles quelles dessus.
           </p>
         </div>
@@ -101,7 +116,7 @@ export default function Clients() {
         <input
           type="text"
           className="invoices-search"
-          placeholder="Rechercher par nom, code ou adresse..."
+          placeholder="Rechercher par nom, code, adresse ou matricule fiscal..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -124,6 +139,7 @@ export default function Clients() {
               <th>Nom (catalogue)</th>
               <th>Code client</th>
               <th>Adresse</th>
+              <th>Matricule fiscal</th>
               <th></th>
             </tr>
           </thead>
@@ -153,6 +169,13 @@ export default function Clients() {
                       onChange={(e) => setEditDraft((d) => ({ ...d, adresse: e.target.value }))}
                     />
                   </td>
+                  <td>
+                    <input
+                      type="text"
+                      value={editDraft.matriculeFiscal}
+                      onChange={(e) => setEditDraft((d) => ({ ...d, matriculeFiscal: e.target.value }))}
+                    />
+                  </td>
                   <td className="invoices-actions">
                     <button type="button" className="btn secondary" onClick={() => handleSaveEdit(c.id)}>
                       Enregistrer
@@ -167,6 +190,7 @@ export default function Clients() {
                   <td dir={/[؀-ۿ]/.test(c.nom || "") ? "rtl" : "ltr"}>{c.nom}</td>
                   <td>{c.code || "—"}</td>
                   <td dir={/[؀-ۿ]/.test(c.adresse || "") ? "rtl" : "ltr"}>{c.adresse || "—"}</td>
+                  <td>{c.matriculeFiscal || "—"}</td>
                   <td className="invoices-actions">
                     <button type="button" className="btn secondary" onClick={() => startEdit(c)}>
                       Modifier
@@ -218,6 +242,14 @@ export default function Clients() {
                 type="text"
                 value={addDraft.adresse}
                 onChange={(e) => setAddDraft((d) => ({ ...d, adresse: e.target.value }))}
+              />
+            </label>
+            <label>
+              Matricule fiscal (optionnel)
+              <input
+                type="text"
+                value={addDraft.matriculeFiscal}
+                onChange={(e) => setAddDraft((d) => ({ ...d, matriculeFiscal: e.target.value }))}
               />
             </label>
             <p className="field-hint">Le code client est attribue automatiquement (3 chiffres).</p>

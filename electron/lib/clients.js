@@ -11,7 +11,7 @@ const crypto = require("node:crypto");
 // fiche client change plus tard.
 
 let filePath = null;
-let clients = null; // [{ id, nom, code, adresse }]
+let clients = null; // [{ id, nom, code, adresse, matriculeFiscal }]
 
 function load() {
   try {
@@ -65,11 +65,20 @@ function genererCodeClient() {
 function addClient(fields = {}) {
   const nom = String(fields.nom || "").trim();
   const adresse = String(fields.adresse || "").trim();
+  const matriculeFiscal = String(fields.matriculeFiscal || "").trim();
   if (!nom) throw new Error("Nom du client requis");
 
   const maintenant = new Date().toISOString();
   const code = genererCodeClient();
-  const client = { id: crypto.randomUUID(), nom, code, adresse, createdAt: maintenant, updatedAt: maintenant };
+  const client = {
+    id: crypto.randomUUID(),
+    nom,
+    code,
+    adresse,
+    matriculeFiscal,
+    createdAt: maintenant,
+    updatedAt: maintenant,
+  };
   clients.push(client);
   persist();
   return client;
@@ -89,6 +98,9 @@ function updateClient(id, fields = {}) {
   }
   if (fields.adresse !== undefined) {
     client.adresse = String(fields.adresse || "").trim();
+  }
+  if (fields.matriculeFiscal !== undefined) {
+    client.matriculeFiscal = String(fields.matriculeFiscal || "").trim();
   }
   client.updatedAt = new Date().toISOString();
   persist();

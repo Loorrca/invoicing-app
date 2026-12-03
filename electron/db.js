@@ -11,6 +11,13 @@ const crypto = require("node:crypto");
 const COMPANY_DEFAULTS = {
   company_name: "",
   address: "",
+  // Code postal + ville (ex. "1029 Tunis"), separe de `address` (demande du
+  // 3/12/2026) pour que la facture/le bon de livraison l'affichent sur sa
+  // propre ligne au lieu de le coller a la suite de l'adresse. Voir la
+  // migration migrerAdressePostale plus bas pour les entreprises deja
+  // enregistrees dont l'adresse contenait deja ce decoupage via un saut de
+  // ligne.
+  postal_code: "",
   rne: "",
   tax_id: "",
   tel_fax: "",
@@ -113,6 +120,34 @@ function migrateBonLivraisonTemplates(companies) {
   });
 }
 
+// Migration ponctuelle (demande explicite de l'utilisateur, 3/12/2026) :
+// l'adresse etait un seul champ ("address"), ou le code postal/ville etait
+// parfois saisi a la suite sur une 2e ligne (separee par un vrai saut de
+// ligne, par ex. TEXBANNER : "38 Rue ... Bab Saadoun\n1029 Tunis") - un saut
+// de ligne a l'interieur d'un <p>/<span> HTML ne cree pas de retour a la
+// ligne a l'affichage (juste un espace), ce qui collait les deux sur une
+// seule ligne. Desormais un champ separe `postal_code` (voir
+// COMPANY_DEFAULTS) permet a la facture de l'afficher sur sa propre ligne
+// (electron/lib/invoiceTemplate.js). Idempotente (verifie `postal_code`
+// deja present, meme vide, pour ne jamais rejouer) : pour une entreprise
+// dont l'adresse contenait deja ce saut de ligne, on le decoupe une seule
+// fois (dernier saut de ligne = frontiere adresse/code postal) ; sinon
+// l'adresse reste telle quelle et `postal_code` demarre vide — a l'utilisateur
+// de le renseigner depuis l'onglet Entreprise.
+function migrerAdressePostale(companies) {
+  return companies.map((c) => {
+    if (c.postal_code !== undefined) return c;
+    const adresse = c.address || "";
+    const idx = adresse.lastIndexOf("\n");
+    if (idx === -1) return { ...c, postal_code: "" };
+    return {
+      ...c,
+      address: adresse.slice(0, idx).trim(),
+      postal_code: adresse.slice(idx + 1).trim(),
+    };
+  });
+}
+
 function load() {
   let raw = null;
   try {
@@ -152,7 +187,7 @@ function load() {
 
   const activeExists = raw.companies.some((c) => c.id === raw.active_company_id);
   return {
-    companies: migrateBonLivraisonTemplates(migrateInvoiceTemplates(raw.companies)),
+    companies: migrerAdressePostale(migrateBonLivraisonTemplates(migrateInvoiceTemplates(raw.companies))),
     active_company_id: activeExists ? raw.active_company_id : raw.companies[0].id,
   };
 }

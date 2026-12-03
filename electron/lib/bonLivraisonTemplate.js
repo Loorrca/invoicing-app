@@ -1,6 +1,6 @@
 "use strict";
 
-const { nomClient, codeClient, adresseClient } = require("./clientDisplay");
+const { nomClient, codeClient, adresseClient, matriculeFiscalClient } = require("./clientDisplay");
 
 function escapeHtml(str) {
   return String(str ?? "").replace(/[&<>"']/g, (c) => ({
@@ -42,6 +42,7 @@ function ligneCommune(bonLivraison, client) {
     nom: nomClient(client),
     code: codeClient(client),
     adresse: adresseClient(client),
+    mf: matriculeFiscalClient(client),
   };
 }
 
@@ -69,8 +70,14 @@ function renderBonLivraisonHtmlTexbanner(company = {}, bonLivraison = {}) {
   const logo = company.logo_bw_data_url || company.logo_data_url || "";
   const lignes = bonLivraison.lignes || [];
   const vides = Math.max(0, 7 - lignes.length);
-  const { nom, code, adresse } = ligneCommune(bonLivraison, bonLivraison.client);
-  const coordonnees = [company.address, [company.tel_fax, company.phone].filter(Boolean).join(" &middot; ")]
+  const { nom, code, adresse, mf } = ligneCommune(bonLivraison, bonLivraison.client);
+  // Adresse + code postal/ville (deux champs separes depuis l'onglet
+  // Entreprise, voir Settings.jsx) recombines ici sur une seule ligne,
+  // separes par une virgule - ce gabarit n'affiche l'adresse de
+  // l'entreprise que sur cette seule ligne (bandeau + pied de page), sans
+  // le saut de ligne demande sur la facture (electron/lib/invoiceTemplate.js).
+  const adresseComplete = [company.address, company.postal_code].filter(Boolean).join(", ");
+  const coordonnees = [adresseComplete, [company.tel_fax, company.phone].filter(Boolean).join(" &middot; ")]
     .filter(Boolean)
     .join(" &nbsp;&middot;&nbsp; ");
 
@@ -154,6 +161,7 @@ function renderBonLivraisonHtmlTexbanner(company = {}, bonLivraison = {}) {
       <p class="nom-client" dir="${dirAuto(nom)}">${escapeHtml(nom)}</p>
       ${adresse ? `<p class="sub" dir="${dirAuto(adresse)}">${escapeHtml(adresse)}</p>` : ""}
       ${code ? `<p class="sub">Code client : ${escapeHtml(code)}</p>` : ""}
+      ${mf ? `<p class="sub">MF : ${escapeHtml(mf)}</p>` : ""}
     </div>
   </div>
 
@@ -180,7 +188,7 @@ function renderBonLivraisonHtmlTexbanner(company = {}, bonLivraison = {}) {
   </div>
 
   <hr class="filet-double fin" />
-  <p class="pied">${escapeHtml(company.company_name)}${company.address ? " &nbsp;&middot;&nbsp; " + escapeHtml(company.address) : ""}${company.rne ? " &nbsp;&middot;&nbsp; RNE " + escapeHtml(company.rne) : ""}${company.tax_id ? " &nbsp;&middot;&nbsp; MF " + escapeHtml(company.tax_id) : ""}</p>
+  <p class="pied">${escapeHtml(company.company_name)}${adresseComplete ? " &nbsp;&middot;&nbsp; " + escapeHtml(adresseComplete) : ""}${company.tax_id ? " &nbsp;&middot;&nbsp; MF " + escapeHtml(company.tax_id) : ""}</p>
 </body>
 </html>`;
 }
@@ -193,7 +201,10 @@ function renderBonLivraisonHtmlMasterflag(company = {}, bonLivraison = {}) {
   const logo = company.logo_bw_data_url || company.logo_data_url || "";
   const lignes = bonLivraison.lignes || [];
   const vides = Math.max(0, 11 - lignes.length);
-  const { nom, code, adresse } = ligneCommune(bonLivraison, bonLivraison.client);
+  const { nom, code, adresse, mf } = ligneCommune(bonLivraison, bonLivraison.client);
+  // Voir le meme commentaire dans renderBonLivraisonHtmlTexbanner ci-dessus :
+  // adresse + code postal/ville recombines sur une seule ligne.
+  const adresseComplete = [company.address, company.postal_code].filter(Boolean).join(", ");
   const contactDroite = [company.tel_fax, company.phone, company.email].filter(Boolean).join(" &nbsp;&middot;&nbsp; ");
 
   return `<!doctype html>
@@ -270,7 +281,7 @@ function renderBonLivraisonHtmlMasterflag(company = {}, bonLivraison = {}) {
   </div>
 
   <div class="bandeau-identite">
-    <span><b>${escapeHtml(company.company_name)}</b>${company.address ? " &nbsp;&middot;&nbsp; " + escapeHtml(company.address) : ""}</span>
+    <span><b>${escapeHtml(company.company_name)}</b>${adresseComplete ? " &nbsp;&middot;&nbsp; " + escapeHtml(adresseComplete) : ""}</span>
     ${contactDroite ? `<span>${contactDroite}</span>` : ""}
   </div>
 
@@ -280,6 +291,7 @@ function renderBonLivraisonHtmlMasterflag(company = {}, bonLivraison = {}) {
       <p class="nom-client" dir="${dirAuto(nom)}">${escapeHtml(nom)}</p>
       ${adresse ? `<p class="sub" dir="${dirAuto(adresse)}">${escapeHtml(adresse)}</p>` : ""}
       ${code ? `<p class="sub">Code client : ${escapeHtml(code)}</p>` : ""}
+      ${mf ? `<p class="sub">MF : ${escapeHtml(mf)}</p>` : ""}
     </div>
     <div class="case">
       <p class="etiquette">R&eacute;f&eacute;rence</p>
@@ -311,7 +323,7 @@ function renderBonLivraisonHtmlMasterflag(company = {}, bonLivraison = {}) {
     </div>
   </div>
 
-  <p class="pied">${escapeHtml(company.company_name)}${company.rne ? " &nbsp;&middot;&nbsp; RNE " + escapeHtml(company.rne) : ""}${company.tax_id ? " &nbsp;&middot;&nbsp; MF " + escapeHtml(company.tax_id) : ""}</p>
+  <p class="pied">${escapeHtml(company.company_name)}${company.tax_id ? " &nbsp;&middot;&nbsp; MF " + escapeHtml(company.tax_id) : ""}</p>
   <div class="bandeau-bas"></div>
 </body>
 </html>`;

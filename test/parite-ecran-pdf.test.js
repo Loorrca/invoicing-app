@@ -14,7 +14,10 @@ const { calculerTotaux } = require("../electron/lib/invoiceTemplate");
 const taxRatesElectron = require("../electron/lib/taxRates");
 
 const racine = path.join(__dirname, "..");
-const lire = (rel) => fs.readFileSync(path.join(racine, rel), "utf-8");
+// Fins de ligne normalisees : sous Windows, git peut extraire les fichiers en
+// CRLF (\r\n), et le \r restant en bout de ligne empechait de retirer les
+// commentaires (constate sur la construction GitHub Windows du 6/12/2026).
+const lire = (rel) => fs.readFileSync(path.join(racine, rel), "utf-8").replace(/\r\n?/g, "\n");
 
 // Extrait le texte complet d'une fonction `function nom(...) { ... }`.
 function extraireFonction(source, nom) {

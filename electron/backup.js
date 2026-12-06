@@ -6,8 +6,9 @@ const AdmZip = require("adm-zip");
 
 /**
  * Sauvegarde et restauration complete des donnees de l'application, en une
- * seule archive ZIP : les fichiers JSON de l'app (entreprises, factures,
- * catalogue d'articles, suivi des paiements) ET les fichiers du dossier
+ * seule archive ZIP : les fichiers JSON de l'app (entreprises, factures, bons
+ * de livraison, clients, catalogue d'articles, stock, achats, fournisseurs,
+ * suivi des paiements) ET les fichiers du dossier
  * Documents/Facturation (PDF de factures, releves BIAT deposes). Pense pour
  * le pire cas : poste perdu/casse — reinstaller l'application ailleurs, puis
  * "Restaurer une sauvegarde" avec ce fichier ZIP remet tout en etat, sans
@@ -27,18 +28,36 @@ const APP_DATA_FILES = [
   "invoices.json",
   "articles.json",
   "clients.json",
+  // Ajoutes le 6/12/2026 : jusque-la, une restauration depuis le ZIP perdait
+  // les bons de livraison, le stock, les achats et les fournisseurs (seule la
+  // synchronisation Drive les conservait).
+  "bonsLivraison.json",
+  "stockArticles.json",
+  "stockMouvements.json",
+  "achats.json",
+  "fournisseurs.json",
   "payments-overrides.json",
   "activity-imports.json",
 ];
 
 const MANIFEST_VERSION = 1;
 
-// Les 4 collections aussi concernees par la synchronisation entre postes
+// Les collections aussi concernees par la synchronisation entre postes
 // (voir electron/lib/syncOrchestrator.js) : une restauration doit reestampiller
 // leurs enregistrements (voir reestampiller() plus bas), les autres fichiers
 // (settings.json, payments-overrides.json, activity-imports.json) n'etant pas
 // synchronises, ils sont simplement recopies tels quels.
-const SYNC_COLLECTION_FILES = new Set(["companies.json", "clients.json", "articles.json", "invoices.json"]);
+const SYNC_COLLECTION_FILES = new Set([
+  "companies.json",
+  "clients.json",
+  "articles.json",
+  "invoices.json",
+  "bonsLivraison.json",
+  "stockArticles.json",
+  "stockMouvements.json",
+  "achats.json",
+  "fournisseurs.json",
+]);
 
 function initBackup(userDataDirArg, documentsDirArg) {
   userDataDir = userDataDirArg;
@@ -157,7 +176,7 @@ function reestampiller(buffer, nomFichier, maintenant) {
     return Buffer.from(JSON.stringify(donnees, null, 2), "utf-8");
   }
 
-  // clients.json / articles.json / invoices.json : simples tableaux
+  // Toutes les autres collections synchronisees : simples tableaux
   if (!Array.isArray(donnees)) return buffer;
   const reestampillees = donnees.map((rec) => (rec && typeof rec === "object" ? { ...rec, updatedAt: maintenant } : rec));
   return Buffer.from(JSON.stringify(reestampillees, null, 2), "utf-8");

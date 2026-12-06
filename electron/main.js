@@ -24,7 +24,7 @@ const {
   updateInvoice,
   deleteInvoice,
 } = require("./invoices");
-const { renderInvoiceHtml, calculerTotaux } = require("./lib/invoiceTemplate");
+const { renderInvoiceHtml, calculerTotaux, tauxTvaFacture } = require("./lib/invoiceTemplate");
 const {
   initBonsLivraison,
   listBonsLivraison,
@@ -49,8 +49,16 @@ const {
   appliquerMouvementsPourLignes,
   annulerMouvementsPourSource,
 } = require("./stock");
-const { initAchats, listAchats, photoFileIdsDejaTraites, addAchat, deleteAchat } = require("./achats");
-const { analyserImageAchat } = require("./lib/achatOcr");
+const { initAchats, listAchats, addAchat, updateAchat, deleteAchat } = require("./achats");
+const {
+  initFournisseurs,
+  listFournisseurs,
+  addFournisseur,
+  updateFournisseur,
+  deleteFournisseur,
+  getFournisseurParId,
+} = require("./lib/fournisseurs");
+const { preparerDeclarationTej } = require("./lib/tejXml");
 const { initPayments, releveDirFor, scanPayments, verifyPayment, importActivityFile, manualMatch } = require("./payments");
 const { initBackup, exportBackup, importBackup, getLastBackupInfo } = require("./backup");
 const { initLock, hasPassword, verifyPassword, setPassword } = require("./lib/appLock");
@@ -92,12 +100,6 @@ try {
 // sous Linux (ce poste de dev/test). Le fichier n'est JAMAIS dans le depot ni
 // le build (voir .gitignore) : il est depose a la main, une fois par poste.
 const DRIVE_SYNC_FOLDER_ID = "1RnP93zlOBc0RHA31HpbAQVXvHuoLC4Lq";
-
-// Sous-dossier (du meme dossier Drive partage) ou la page mobile depose les
-// photos de factures d'achat (voir mobile/ et electron/achats.js) - cree a
-// la main par l'utilisateur, une seule fois, avec son compte Google
-// personnel (voir le commentaire sur le scope "drive" dans driveSync.js).
-const ACHATS_PHOTOS_DOSSIER = "achats-photos";
 
 function driveSyncKeyFilePath() {
   return path.join(app.getPath("userData"), "drive-sync-key.json");
@@ -347,12 +349,22 @@ function createWindow() {
     height: 800,
     minWidth: 900,
     minHeight: 640,
+    // Fenetre cachee le temps du premier affichage, puis ouverte agrandie
+    // (plein ecran, barre des taches et barre de titre conservees) : demande
+    // du 6/12/2026. width/height ci-dessus restent la taille utilisee si
+    // l'utilisateur la "restaure" ensuite.
+    show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
+  });
+
+  mainWindow.once("ready-to-show", () => {
+    mainWindow.maximize();
+    mainWindow.show();
   });
 
   if (isDev) {
@@ -373,6 +385,7 @@ app.whenReady().then(() => {
   initBonsLivraison(app.getPath("userData"));
   initStock(app.getPath("userData"));
   initAchats(app.getPath("userData"));
+  initFournisseurs(app.getPath("userData"));
   initSyncOrchestrator(app.getPath("userData"));
   initPayments(app.getPath("userData"), dossierFacturationBase());
   initBackup(app.getPath("userData"), dossierFacturationBase());
@@ -477,15 +490,14 @@ ipcMain.handle("stock:ajusterManuellement", (_event, { articleId, nouvelleQuanti
 );
 
 // --------------------------------------------------------------------------
-// IPC : achats de matieres premieres (voir electron/achats.js)
+// IPC : achats (factures fournisseurs, voir electron/achats.js)
 //
-// Flux : une photo de facture fournisseur, prise au telephone, est deposee
-// par l'utilisateur (page mobile separee, voir mobile/) dans le sous-dossier
-// Drive ACHATS_PHOTOS_DOSSIER, avec son propre compte Google - jamais avec
-// le compte de service utilise ici. Ce poste la retrouve (achats:
-// listPhotosEnAttente), l'analyse par OCR pour deviner le montant
-// (achats:analyserPhoto), puis enregistre l'achat une fois le montant/la
-// date confirmes par l'utilisateur (achats:enregistrer).
+// Depuis le 6/12/2026, chaque achat est saisi a la main dans l'onglet Achats
+// (fournisseur, entreprise, montant, TVA, retenue), l'ancien flux photo
+// (page mobile + depot sur Drive + lecture du montant par OCR) ayant ete
+// retire : trop peu d'informations exploitables pour l'export TEJ. Seul
+// subsiste l'affichage de la photo des achats enregistres avant (champ
+// photoFileId, voir achats:ouvrirPhoto).
 // --------------------------------------------------------------------------
 
 function mimeDepuisNomFichier(nom) {
@@ -501,31 +513,20 @@ async function telechargerPhotoEnDataUrl(fileId, nom) {
   return `data:${mimeDepuisNomFichier(nom)};base64,${buffer.toString("base64")}`;
 }
 
-// Photos deposees sur Drive pas encore transformees en achat enregistre.
-ipcMain.handle("achats:listPhotosEnAttente", async () => {
-  if (!driveSync.estConfigure()) return [];
-  const fichiers = await driveSync.listerFichiersDossier(ACHATS_PHOTOS_DOSSIER);
-  const dejaTraites = photoFileIdsDejaTraites();
-  return fichiers.filter((f) => !dejaTraites.has(f.id));
-});
-
-// Telecharge une photo en attente et tente d'en deviner le montant total par
-// OCR (voir electron/lib/achatOcr.js) - renvoie toujours une photo
-// affichable (dataUrl), montantDevine pouvant etre null si rien de fiable
-// n'a ete trouve (l'utilisateur saisit alors le montant a la main).
-ipcMain.handle("achats:analyserPhoto", async (_event, { fileId, nom }) => {
-  const buffer = await driveSync.telechargerFichierBinaire(fileId);
-  const dataUrl = `data:${mimeDepuisNomFichier(nom)};base64,${buffer.toString("base64")}`;
-  const { montantDevine } = await analyserImageAchat(buffer);
-  return { dataUrl, montantDevine };
-});
-
 ipcMain.handle("achats:list", () => listAchats());
 
 ipcMain.handle("achats:ouvrirPhoto", (_event, { fileId, nom }) => telechargerPhotoEnDataUrl(fileId, nom));
 
-ipcMain.handle("achats:enregistrer", async (_event, { date, montant, photoFileId, photoNom }) => {
-  const achat = addAchat({ date, montant, photoFileId, photoNom });
+ipcMain.handle("achats:enregistrer", async (_event, fields) => {
+  const achat = addAchat(fields || {});
+  await synchroniserAchats();
+  return achat;
+});
+
+// Complete/corrige un achat deja enregistre (entreprise, fournisseur, TVA,
+// timbre, retenue - voir updateAchat dans electron/achats.js).
+ipcMain.handle("achats:mettreAJour", async (_event, { id, fields }) => {
+  const achat = updateAchat(id, fields || {});
   await synchroniserAchats();
   return achat;
 });
@@ -535,19 +536,66 @@ ipcMain.handle("achats:supprimer", async (_event, id) => {
   await synchroniserAchats();
 });
 
-// Renomme une photo encore en attente (ou deja liee a un achat, peu
-// importe : le renommage agit directement sur le fichier Drive, par id, pas
-// sur l'achat local) - utile pour retrouver une facture plus facilement
-// qu'avec le nom auto-genere a l'envoi depuis le telephone.
-ipcMain.handle("achats:renommerPhoto", (_event, { fileId, nouveauNom }) =>
-  driveSync.renommerFichier(fileId, nouveauNom)
-);
+// --------------------------------------------------------------------------
+// IPC : fournisseurs et export des certificats de retenue a la source vers
+// la plateforme TEJ (voir electron/lib/fournisseurs.js, lib/retenueAchats.js et
+// lib/tejXml.js). Demande du 4/12/2026.
+// --------------------------------------------------------------------------
 
-// Met a la corbeille une photo PAS ENCORE traitee (voir achats:
-// listPhotosEnAttente) - pour ecarter une photo ratee/en double sans avoir
-// a l'enregistrer comme achat. Ne touche a aucun achat local (il n'en
-// existe pas encore pour cette photo, par definition).
-ipcMain.handle("achats:supprimerPhoto", (_event, fileId) => driveSync.supprimerFichier(fileId));
+ipcMain.handle("fournisseurs:list", () => listFournisseurs());
+
+ipcMain.handle("fournisseurs:add", (_event, fields) => addFournisseur(fields));
+
+ipcMain.handle("fournisseurs:update", (_event, { id, fields }) => updateFournisseur(id, fields));
+
+ipcMain.handle("fournisseurs:delete", (_event, id) => deleteFournisseur(id));
+
+// Fichiers XML TEJ ranges comme les factures : Facturation/TEJ/<Entreprise>/.
+function tejDirFor(company) {
+  const dir = path.join(dossierFacturationBase(), "Facturation", "TEJ", sanitizeForPath(company.company_name));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function preparerTej({ entrepriseId, annee, mois }) {
+  const company = getCompanyById(entrepriseId);
+  if (!company) throw new Error("Entreprise introuvable");
+  if (!/^\d{4}$/.test(String(annee)) || !/^(0[1-9]|1[0-2])$/.test(String(mois))) {
+    throw new Error("Mois invalide");
+  }
+  return {
+    company,
+    declaration: preparerDeclarationTej({
+      company,
+      achats: listAchats(),
+      getFournisseur: getFournisseurParId,
+      annee: String(annee),
+      mois: String(mois),
+    }),
+  };
+}
+
+// Apercu avant creation du fichier : certificats retenus + problemes a
+// corriger (sans le contenu XML lui-meme, inutile a l'ecran).
+ipcMain.handle("tej:apercu", (_event, params) => {
+  const { declaration } = preparerTej(params || {});
+  const { xml, ...apercu } = declaration;
+  return { ...apercu, pret: !!xml };
+});
+
+ipcMain.handle("tej:exporter", (_event, params) => {
+  const { company, declaration } = preparerTej(params || {});
+  if (!declaration.xml) {
+    throw new Error(declaration.erreurs[0] || declaration.avertissements[0] || "Rien a exporter pour ce mois.");
+  }
+  const chemin = path.join(tejDirFor(company), declaration.nomFichier);
+  fs.writeFileSync(chemin, declaration.xml, "utf-8");
+  return { chemin, nomFichier: declaration.nomFichier, nombre: declaration.certificats.length };
+});
+
+ipcMain.handle("tej:afficherFichier", (_event, chemin) => {
+  shell.showItemInFolder(chemin);
+});
 
 // --------------------------------------------------------------------------
 // IPC : catalogue de clients
@@ -894,7 +942,8 @@ ipcMain.handle("invoice:generatePdf", async (_event, invoice) => {
     invoice.avecFodec !== false,
     !!invoice.avecTimbre,
     invoice.timbre,
-    !!invoice.prixImposesTtc
+    !!invoice.prixImposesTtc,
+    tauxTvaFacture(invoice)
   );
   const record = addInvoice({
     companyId: company.id,
@@ -907,6 +956,7 @@ ipcMain.handle("invoice:generatePdf", async (_event, invoice) => {
     avecTimbre: invoice.avecTimbre,
     timbre: invoice.timbre,
     prixImposesTtc: invoice.prixImposesTtc,
+    tauxTva: tauxTvaFacture(invoice),
     lignes: invoice.lignes,
     totaux,
     company,
@@ -964,7 +1014,8 @@ ipcMain.handle("invoice:updateAndSave", async (_event, { id, invoice }) => {
     invoice.avecFodec !== false,
     !!invoice.avecTimbre,
     invoice.timbre,
-    !!invoice.prixImposesTtc
+    !!invoice.prixImposesTtc,
+    tauxTvaFacture(invoice)
   );
   const record = updateInvoice(id, {
     companyId: company.id,
@@ -977,6 +1028,7 @@ ipcMain.handle("invoice:updateAndSave", async (_event, { id, invoice }) => {
     avecTimbre: invoice.avecTimbre,
     timbre: invoice.timbre,
     prixImposesTtc: invoice.prixImposesTtc,
+    tauxTva: tauxTvaFacture(invoice),
     lignes: invoice.lignes,
     totaux,
     company,

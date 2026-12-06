@@ -8,22 +8,22 @@ import { TAUX_TVA, TAUX_FODEC } from "../utils/taxRates.js";
 // formule que le reste de l'application (FODEC optionnel puis T.V.A, voir
 // utils/taxRates.js), pour donner le meme resultat qu'une vraie facture.
 
-function depuisHt(htStr, avecFodec) {
+function depuisHt(htStr, avecFodec, tauxTva = TAUX_TVA) {
   const ht = Number(htStr);
   if (htStr === "" || !Number.isFinite(ht) || ht < 0) return null;
   const fodec = avecFodec ? ht * TAUX_FODEC : 0;
-  const tva = (ht + fodec) * TAUX_TVA;
+  const tva = (ht + fodec) * tauxTva;
   const ttc = ht + fodec + tva;
   return { ht, fodec, tva, ttc };
 }
 
-function depuisTtc(ttcStr, avecFodec) {
+function depuisTtc(ttcStr, avecFodec, tauxTva = TAUX_TVA) {
   const ttc = Number(ttcStr);
   if (ttcStr === "" || !Number.isFinite(ttc) || ttc < 0) return null;
   const facteurFodec = avecFodec ? 1 + TAUX_FODEC : 1;
-  const ht = ttc / (facteurFodec * (1 + TAUX_TVA));
+  const ht = ttc / (facteurFodec * (1 + tauxTva));
   const fodec = avecFodec ? ht * TAUX_FODEC : 0;
-  const tva = (ht + fodec) * TAUX_TVA;
+  const tva = (ht + fodec) * tauxTva;
   return { ht, fodec, tva, ttc };
 }
 
@@ -36,10 +36,15 @@ function fmt(n) {
 // taper : arrondie au millime, comme tout montant imprime sur une facture.
 function fmtChamp(n) {
   if (!Number.isFinite(n)) return "";
-  return (Math.round(n * 1000) / 1000).toFixed(3);
+  // Meme arrondi en deux temps que la facture (voir arrondirMillime dans
+  // electron/lib/invoiceTemplate.js).
+  return (Math.round(Math.round(n * 1e6) / 1000) / 1000).toFixed(3);
 }
 
-export default function Calculatrice({ avecFodecParDefaut, onClose }) {
+// `tauxTvaPct` : taux de TVA de la facture en cours (voir NewInvoice.jsx),
+// 19 % a defaut.
+export default function Calculatrice({ avecFodecParDefaut, tauxTvaPct = TAUX_TVA * 100, onClose }) {
+  const tauxTva = tauxTvaPct / 100;
   const [avecFodec, setAvecFodec] = useState(avecFodecParDefaut !== false);
   const [htInput, setHtInput] = useState("");
   const [ttcInput, setTtcInput] = useState("");
@@ -48,10 +53,10 @@ export default function Calculatrice({ avecFodecParDefaut, onClose }) {
   const [source, setSource] = useState(null); // "ht" | "ttc" | null
 
   const resultat = useMemo(() => {
-    if (source === "ttc") return depuisTtc(ttcInput, avecFodec);
-    if (source === "ht") return depuisHt(htInput, avecFodec);
+    if (source === "ttc") return depuisTtc(ttcInput, avecFodec, tauxTva);
+    if (source === "ht") return depuisHt(htInput, avecFodec, tauxTva);
     return null;
-  }, [source, htInput, ttcInput, avecFodec]);
+  }, [source, htInput, ttcInput, avecFodec, tauxTva]);
 
   // Met a jour la case opposee (et la recalcule si le FODEC est bascule)
   // sans jamais toucher a la case que l'utilisateur est en train de saisir.
@@ -126,7 +131,7 @@ export default function Calculatrice({ avecFodecParDefaut, onClose }) {
             </div>
           )}
           <div>
-            <span>T.V.A {TAUX_TVA * 100}%</span>
+            <span>T.V.A {String(tauxTvaPct).replace(".", ",")}%</span>
             <span>{fmt(resultat?.tva)} DT</span>
           </div>
           <div className={`ttc ${source === "ht" ? "calc-reponse" : ""}`}>

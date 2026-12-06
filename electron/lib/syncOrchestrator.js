@@ -1,9 +1,9 @@
 "use strict";
 
 // Orchestrateur de synchronisation entre postes : un cycle complet consiste,
-// pour chacune des 8 collections (entreprises, clients, articles, factures,
+// pour chacune des 9 collections (entreprises, clients, articles, factures,
 // bons de livraison, articles suivis en stock, mouvements de stock, achats
-// de matieres premieres), a
+// de matieres premieres, fournisseurs), a
 // telecharger la version sur Drive (voir driveSync.js), la fusionner avec
 // la copie locale par id (voir syncMerge.js), puis a ecrire le resultat
 // fusionne localement ET a le renvoyer sur Drive — pour que Drive reflete
@@ -27,6 +27,7 @@ const invoicesModule = require("../invoices");
 const bonsLivraisonModule = require("../bonsLivraison");
 const stockModule = require("../stock");
 const achatsModule = require("../achats");
+const fournisseursModule = require("./fournisseurs");
 
 // Chaque collection : le nom du fichier sur Drive, comment lire la version
 // locale complete (tombstones inclus), et comment remplacer la version
@@ -73,12 +74,19 @@ const COLLECTIONS = [
   },
   {
     // Journal des achats de matieres premieres (voir electron/achats.js) :
-    // chaque achat a son propre id, jamais reecrit une fois enregistre
-    // (seule la suppression douce le modifie), donc jamais en conflit lors
-    // de la fusion — meme raisonnement que stockMouvements.json ci-dessus.
+    // chaque achat a son propre id. Depuis l'export TEJ, un achat peut etre
+    // complete apres coup (fournisseur, TVA...) : updatedAt avance alors, et
+    // la fusion garde la version la plus recente, comme pour les clients.
     nom: "achats.json",
     listerLocal: () => achatsModule.listAllForSync(),
     remplacerLocal: (nouveaux) => achatsModule.remplacerTousLesAchats(nouveaux),
+  },
+  {
+    // Catalogue des fournisseurs (voir electron/lib/fournisseurs.js), meme
+    // principe que clients.json.
+    nom: "fournisseurs.json",
+    listerLocal: () => fournisseursModule.listAllForSync(),
+    remplacerLocal: (nouveaux) => fournisseursModule.remplacerTousLesFournisseurs(nouveaux),
   },
 ];
 

@@ -47,6 +47,11 @@ const COMPANY_DEFAULTS = {
   // Courte description de l'activite, affichee en accroche sous le nom de
   // l'entreprise sur le bon de livraison (voir bonLivraisonTemplate.js).
   activite: "",
+  // Taux de TVA (en %) applique aux NOUVELLES factures de l'entreprise
+  // (onglet Parametres, demande du 6/12/2026). Chaque facture enregistre
+  // le taux utilise a sa creation (champ tauxTva), pour qu'un changement
+  // ulterieur ici ne modifie jamais une facture deja emise.
+  taux_tva: 19,
 };
 
 let filePath = null;

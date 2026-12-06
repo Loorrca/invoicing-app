@@ -4,24 +4,52 @@ const path = require("node:path");
 const fs = require("node:fs");
 const crypto = require("node:crypto");
 
-// Journal des achats de matieres premieres (factures fournisseurs), demande
-// explicite de l'utilisateur : une simple photo prise au telephone (voir
-// mobile/, page statique separee, aucun rapport avec l'app Electron) est
-// deposee dans un sous-dossier du Drive partage ("achats-photos"), puis
-// analysee ICI, sur le poste de bureau (OCR via tesseract.js, voir
-// analyserPhotoAchat dans main.js) pour deviner le montant total avant
-// confirmation manuelle par l'utilisateur.
+// Journal des achats (factures fournisseurs). Saisis a la main dans l'onglet
+// Achats depuis le 6/12/2026 ; avant, une photo prise au telephone etait
+// deposee sur Drive puis lue par OCR (flux retire : les achats d'alors
+// gardent leur photoFileId/photoNom, toujours consultables).
 //
-// Volontairement MINIMAL (amount + photo + date uniquement, choix explicite
-// de l'utilisateur) : pas de fournisseur, pas de designation d'articles, pas
-// de rattachement a une entreprise (TEXBANNER/MASTERFLAG) ni au stock — un
-// simple historique financier des depenses en matieres premieres, commun
-// aux deux entreprises. Meme principe de stockage a plat que
+// Au depart volontairement MINIMAL (montant + photo + date uniquement).
+// Depuis le 4/12/2026 (export des certificats de retenue a la source vers
+// TEJ, voir electron/lib/tejXml.js), chaque achat peut aussi porter :
+// l'entreprise acheteuse (entrepriseId), le fournisseur (fournisseurId, voir
+// lib/fournisseurs.js), le numero de facture fournisseur, le taux de TVA et
+// le timbre fiscal de la facture (pour ventiler HT/TVA, voir
+// lib/retenueAchats.js), et un eventuel forcage manuel de la retenue
+// (retenueManuelle = { applique, taux }, null = calcul automatique). Tous
+// optionnels : les achats enregistres avant restent valides. Toujours sans
+// designation d'articles ni lien avec le stock. Meme principe de stockage a plat que
 // bonsLivraison.js/invoices.js (voir ces fichiers), avec tombstones pour la
 // synchronisation entre postes (voir electron/lib/syncOrchestrator.js).
 
 let filePath = null;
-let achats = null; // [{ id, date, montant, photoFileId, photoNom, createdAt, updatedAt, deletedAt }]
+let achats = null;
+// [{ id, date, montant, photoFileId, photoNom, entrepriseId, fournisseurId,
+//    numeroFacture, tauxTVA, timbre, retenueManuelle, createdAt, updatedAt,
+//    deletedAt }]
+
+// Champs modifiables apres coup (voir updateAchat), avec leur normalisation.
+function champsDetail(fields = {}) {
+  const propre = {};
+  if (fields.date !== undefined) propre.date = String(fields.date || "");
+  if (fields.montant !== undefined) propre.montant = Number(fields.montant) || 0;
+  if (fields.entrepriseId !== undefined) propre.entrepriseId = String(fields.entrepriseId || "");
+  if (fields.fournisseurId !== undefined) propre.fournisseurId = String(fields.fournisseurId || "");
+  if (fields.numeroFacture !== undefined) propre.numeroFacture = String(fields.numeroFacture || "").trim();
+  if (fields.tauxTVA !== undefined) {
+    const t = Number(fields.tauxTVA);
+    propre.tauxTVA = Number.isFinite(t) && t >= 0 && t <= 100 ? t : 19;
+  }
+  if (fields.timbre !== undefined) propre.timbre = Math.max(Number(fields.timbre) || 0, 0);
+  if (fields.retenueManuelle !== undefined) {
+    const r = fields.retenueManuelle;
+    propre.retenueManuelle =
+      r && typeof r === "object"
+        ? { applique: !!r.applique, taux: r.applique ? Number(r.taux) : null }
+        : null;
+  }
+  return propre;
+}
 
 function load() {
   try {
@@ -58,15 +86,7 @@ function listAllForSync() {
   return achats;
 }
 
-// Pour eviter de reproposer au traitement une photo deja transformee en
-// achat (voir achats:listPhotosEnAttente dans main.js) : l'ensemble des
-// photoFileId deja utilises, tombstones compris (un achat supprime ne doit
-// pas faire reapparaitre sa photo comme "nouvelle").
-function photoFileIdsDejaTraites() {
-  return new Set(achats.filter((a) => a.photoFileId).map((a) => a.photoFileId));
-}
-
-function addAchat({ date, montant, photoFileId, photoNom } = {}) {
+function addAchat({ date, montant, photoFileId, photoNom, ...details } = {}) {
   const maintenant = new Date().toISOString();
   const a = {
     id: crypto.randomUUID(),
@@ -74,12 +94,24 @@ function addAchat({ date, montant, photoFileId, photoNom } = {}) {
     montant: Number(montant) || 0,
     photoFileId: photoFileId || "",
     photoNom: photoNom || "",
+    ...champsDetail(details),
     createdAt: maintenant,
     updatedAt: maintenant,
   };
   achats.push(a);
   persist();
   return a;
+}
+
+// Complete/corrige un achat deja enregistre (fournisseur, entreprise,
+// TVA, retenue...). updatedAt avance : la fusion entre postes (voir
+// syncMerge.js) garde donc bien cette version la plus recente.
+function updateAchat(id, fields = {}) {
+  const idx = achats.findIndex((a) => a.id === id && !a.deletedAt);
+  if (idx === -1) throw new Error("Achat introuvable");
+  achats[idx] = { ...achats[idx], ...champsDetail(fields), updatedAt: new Date().toISOString() };
+  persist();
+  return achats[idx];
 }
 
 // Suppression "douce" (tombstone), meme principe que bonsLivraison.js.
@@ -102,8 +134,8 @@ module.exports = {
   initAchats,
   listAchats,
   listAllForSync,
-  photoFileIdsDejaTraites,
   addAchat,
+  updateAchat,
   deleteAchat,
   remplacerTousLesAchats,
 };

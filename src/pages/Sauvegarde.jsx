@@ -47,8 +47,9 @@ export default function Sauvegarde() {
     <div className="page">
       <h1>Sauvegarde</h1>
       <p className="subtitle">
-        Exporte et restaure l'intégralité des données de l'application — toutes les entreprises, toutes les
-        factures, le catalogue d'articles, et le suivi des paiements — en une seule archive ZIP.
+        Exporte et restaure l'intégralité des données de l'application — toutes les entreprises, factures, bons
+        de livraison, clients, articles, stock, achats, fournisseurs et le suivi des paiements — en une seule
+        archive ZIP.
       </p>
 
       <div className="card backup-card">

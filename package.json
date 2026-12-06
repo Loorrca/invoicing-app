@@ -7,8 +7,9 @@
     "dev": "concurrently -k -n vite,electron -c blue,green \"vite\" \"wait-on tcp:5173 && electron .\"",
     "build:renderer": "vite build",
     "start": "npm run build:renderer && electron .",
-    "dist": "npm run build:renderer && electron-builder",
-    "dist:publish": "npm run build:renderer && electron-builder --publish always"
+    "dist": "npm test && npm run build:renderer && electron-builder",
+    "dist:publish": "npm test && npm run build:renderer && electron-builder --publish always",
+    "test": "node --test test/calculs-facture.test.js test/retenue-tej.test.js test/parite-ecran-pdf.test.js"
   },
   "keywords": [],
   "author": "Hamma",
@@ -33,7 +34,6 @@
     "pdfjs-dist": "^4.0.379",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "tesseract.js": "^5.1.1",
     "xlsx": "^0.18.5"
   },
   "build": {

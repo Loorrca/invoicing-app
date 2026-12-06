@@ -17,7 +17,14 @@ const EMPTY = {
   invoice_template: "classic",
   bon_livraison_template: "texbanner",
   activite: "",
+  taux_tva: 19,
 };
+
+// Taux de TVA saisi -> nombre entre 0 et 100 (19 a defaut).
+function tauxTvaValide(valeur) {
+  const t = Number(String(valeur ?? "").replace(",", "."));
+  return Number.isFinite(t) && t >= 0 && t <= 100 ? t : 19;
+}
 
 // Redimensionne l'image choisie (hauteur max 300px) avant de la stocker, pour
 // ne pas alourdir la base avec des photos de plusieurs Mo.
@@ -147,7 +154,7 @@ export default function Settings({ activeCompany, onSaved }) {
     e.preventDefault();
     setStatus(null);
     try {
-      const saved = await window.api.saveActiveCompany(values);
+      const saved = await window.api.saveActiveCompany({ ...values, taux_tva: tauxTvaValide(values.taux_tva) });
       setValues({ ...EMPTY, ...saved });
       await onSaved?.();
       setStatus({ kind: "ok", text: "Enregistre." });
@@ -160,9 +167,10 @@ export default function Settings({ activeCompany, onSaved }) {
 
   return (
     <div className="page">
-      <h1>Profil de l'entreprise</h1>
+      <h1>Paramètres</h1>
       <p className="subtitle">
-        Ces informations apparaissent sur l'en-tete de chaque facture generee.
+        Profil de l&apos;entreprise active (en-tête des factures et bons de livraison) et taux de TVA appliqué
+        aux nouvelles factures.
       </p>
 
       <form className="form" onSubmit={handleSave}>
@@ -365,6 +373,25 @@ export default function Settings({ activeCompany, onSaved }) {
             sur le bon de livraison. N'apparait pas sur la facture.
           </span>
         </label>
+
+        <div className="settings-tva">
+          <label>
+            Taux de TVA (%)
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="0.01"
+              value={values.taux_tva ?? 19}
+              onChange={(e) => update("taux_tva", e.target.value)}
+              required
+            />
+          </label>
+          <p className="field-hint">
+            Appliqué à toutes les nouvelles factures de cette entreprise. Une facture déjà enregistrée garde le taux
+            avec lequel elle a été créée, même si vous le modifiez ici plus tard.
+          </p>
+        </div>
 
         <div className="actions">
           <button type="submit" className="btn primary">Enregistrer</button>

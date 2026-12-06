@@ -28,8 +28,13 @@ function emptyClientDraft() {
 // reutilise ce prix arrondi pour le Total de la ligne, pour que le P.U.HT
 // affiche x la Qte affichee redonne exactement le Total affiche. Meme regle
 // que electron/lib/invoiceTemplate.js (voir arrondirMillime la-bas).
+// Arrondi en deux temps (corrige le 6/12/2026, voir test/calculs-facture.test.js) :
+// d'abord au millionieme pour effacer le "bruit" des nombres a virgule
+// flottante (2,650 x 0,19 donne 0,50349999... au lieu de 0,5035), puis au
+// millime, demi-millime vers le haut. Sans la premiere etape, un montant
+// tombant pile sur un demi-millime etait parfois arrondi vers le bas.
 function round(n) {
-  return Math.round((Number(n) || 0) * 1000) / 1000;
+  return Math.round(Math.round((Number(n) || 0) * 1e6) / 1000) / 1000;
 }
 
 // Reprend exactement la formule du gabarit PDF (electron/lib/invoiceTemplate.js) :
@@ -62,17 +67,21 @@ function round(n) {
 // comme ci-dessus — par construction algebrique, Qte x P.U.TTC impose
 // retombe alors exactement sur la part de TOTAL T.T.C de cette ligne. Meme
 // formule que electron/lib/invoiceTemplate.js.
-function calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc) {
+// `tauxTvaPct` : taux de TVA de la facture en % (celui de l'entreprise pour
+// une nouvelle facture, celui enregistre sur la facture en modification -
+// voir l'etat tauxTva plus bas), 19 % a defaut.
+function calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc, tauxTvaPct = TAUX_TVA * 100) {
   const tauxFodec = avecFodec ? TAUX_FODEC : 0;
+  const tauxTva = tauxTvaPct / 100;
   let ht;
   if (prixImposesTtc) {
-    const diviseurTtc = (1 + tauxFodec) * (1 + TAUX_TVA);
+    const diviseurTtc = (1 + tauxFodec) * (1 + tauxTva);
     ht = lignes.reduce((s, l) => s + (Number(l.quantite) || 0) * (round(l.prixUnitaire) / diviseurTtc), 0);
   } else {
     ht = lignes.reduce((s, l) => s + (Number(l.quantite) || 0) * round(l.prixUnitaire), 0);
   }
   const fodec = avecFodec ? ht * TAUX_FODEC : 0;
-  const tva = (ht + fodec) * TAUX_TVA;
+  const tva = (ht + fodec) * tauxTva;
   const ttc = ht + fodec + tva;
   const timbreApplique = avecTimbre ? Number(timbre) || 0 : 0;
   return {
@@ -113,6 +122,10 @@ export default function NewInvoice({
   // Appel d'offres qui impose un P.U.TTC deja arrondi au millime : voir le
   // commentaire JSDoc de calculerTotaux ci-dessus.
   const [prixImposesTtc, setPrixImposesTtc] = useState(false);
+  // Taux de TVA (%) de cette facture : celui de l'entreprise active (onglet
+  // Parametres) pour une nouvelle facture, celui deja enregistre sur la
+  // facture en modification (19 % pour les factures d'avant ce reglage).
+  const [tauxTva, setTauxTva] = useState(TAUX_TVA * 100);
   const [lignes, setLignes] = useState([emptyLigne()]);
   const [status, setStatus] = useState(null);
   const [generating, setGenerating] = useState(false);
@@ -140,6 +153,16 @@ export default function NewInvoice({
   useEffect(() => {
     window.api.listArticles().then(setArticles).catch(() => {});
     window.api.listClients().then(setClients).catch(() => {});
+    if (!editingId) {
+      window.api
+        .getActiveCompany()
+        .then((c) => {
+          const t = Number(c?.taux_tva);
+          if (Number.isFinite(t) && t >= 0 && t <= 100) setTauxTva(t);
+        })
+        .catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // En mode modification, on recharge la facture existante depuis l'historique.
@@ -166,6 +189,12 @@ export default function NewInvoice({
           setAvecTimbre(!!record.avecTimbre);
           setTimbre(record.timbre ?? "");
           setPrixImposesTtc(!!record.prixImposesTtc);
+          {
+            const t = Number(record.tauxTva);
+            setTauxTva(
+              record.tauxTva !== undefined && record.tauxTva !== null && Number.isFinite(t) ? t : TAUX_TVA * 100
+            );
+          }
           setLignes(
             record.lignes && record.lignes.length
               ? record.lignes.map((l) => ({ code: l.code || "", ...l }))
@@ -246,8 +275,8 @@ export default function NewInvoice({
   }, [editingId]);
 
   const totaux = useMemo(
-    () => calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc),
-    [lignes, avecFodec, avecTimbre, timbre, prixImposesTtc]
+    () => calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc, tauxTva),
+    [lignes, avecFodec, avecTimbre, timbre, prixImposesTtc, tauxTva]
   );
 
   function updateLigne(i, field, value) {
@@ -415,6 +444,7 @@ export default function NewInvoice({
         avecTimbre,
         timbre: avecTimbre ? Number(timbre) || 0 : 0,
         prixImposesTtc,
+        tauxTva,
         lignes: lignes
           .filter((l) => l.designation.trim() || Number(l.quantite) || Number(l.prixUnitaire))
           .map((l) => ({
@@ -678,7 +708,7 @@ export default function NewInvoice({
         <div className="totaux-preview">
           <div><span>P.T.H.T</span><span>{fmt(totaux.ht)} DT</span></div>
           {avecFodec && <div><span>FODEC {TAUX_FODEC * 100}%</span><span>{fmt(totaux.fodec)} DT</span></div>}
-          <div><span>T.V.A {TAUX_TVA * 100}%</span><span>{fmt(totaux.tva)} DT</span></div>
+          <div><span>T.V.A {String(tauxTva).replace(".", ",")}%</span><span>{fmt(totaux.tva)} DT</span></div>
           <div className={avecTimbre && totaux.timbre > 0 ? "" : "ttc"}>
             <span>TOTAL T.T.C</span><span>{fmt(totaux.ttc)} DT</span>
           </div>
@@ -710,7 +740,7 @@ export default function NewInvoice({
         </div>
       </form>
 
-      {showCalc && <Calculatrice avecFodecParDefaut={avecFodec} onClose={() => setShowCalc(false)} />}
+      {showCalc && <Calculatrice avecFodecParDefaut={avecFodec} tauxTvaPct={tauxTva} onClose={() => setShowCalc(false)} />}
 
       {articlesManagerFor && (
         <ArticlesManager

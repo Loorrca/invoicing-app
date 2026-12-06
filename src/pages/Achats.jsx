@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { REGIMES_RS, TAUX_RS_POSSIBLES, TAUX_TVA_ACHAT, montantsAchat, retenueAchat } from "../utils/retenueAchats.js";
+import { FormulaireFournisseur } from "./Fournisseurs.jsx";
 
 function aujourdHui() {
   return new Date().toISOString().slice(0, 10);
@@ -17,42 +19,169 @@ function formatMois(cleAnneeMois) {
   return libelle.charAt(0).toUpperCase() + libelle.slice(1);
 }
 
-export default function Achats() {
+function moisPrecedent() {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function formatTaux(t) {
+  return `${String(t).replace(".", ",")} %`;
+}
+
+// Valeur du menu "Retenue a la source" d'un achat <-> achat.retenueManuelle
+// ("auto" = calcul automatique selon le seuil et le fournisseur).
+function choixRetenue(retenueManuelle) {
+  if (!retenueManuelle) return "auto";
+  if (!retenueManuelle.applique) return "aucune";
+  return String(retenueManuelle.taux);
+}
+
+function retenueDepuisChoix(choix) {
+  if (choix === "auto") return null;
+  if (choix === "aucune") return { applique: false, taux: null };
+  return { applique: true, taux: Number(choix) };
+}
+
+function detailsVides(entrepriseId) {
+  return { entrepriseId: entrepriseId || "", fournisseurId: "", numeroFacture: "", tauxTVA: 19, timbre: "", retenueManuelle: null };
+}
+
+const NOUVEAU_FOURNISSEUR = "__nouveau__";
+
+// Champs complementaires d'un achat (entreprise, fournisseur, TVA, retenue),
+// communs a la confirmation d'une nouvelle photo et a la modification d'un
+// achat deja enregistre. `valeurs` contient aussi `montant` (total de la
+// facture), pour afficher la ventilation et la retenue en direct.
+function ChampsDetailAchat({ valeurs, maj, companies, fournisseurs, onNouveauFournisseur }) {
+  const fournisseur = fournisseurs.find((f) => f.id === valeurs.fournisseurId) || null;
+  const m = montantsAchat(valeurs);
+  const rs = retenueAchat(valeurs, fournisseur);
+  const regime = fournisseur ? REGIMES_RS.find((r) => r.id === fournisseur.regimeRS) : null;
+  let libelleAuto = "Automatique";
+  if (rs.automatique) {
+    if (!rs.applique) libelleAuto += regime && regime.taux === null ? " (non soumis)" : " (aucune : moins de 1 000 DT)";
+    else if (rs.taux === null) libelleAuto += " (taux du fournisseur à définir)";
+    else libelleAuto += ` (${formatTaux(rs.taux)})`;
+  }
+
+  return (
+    <>
+      <label>
+        Entreprise
+        <select value={valeurs.entrepriseId} onChange={(e) => maj("entrepriseId", e.target.value)}>
+          <option value="">Choisir...</option>
+          {companies.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.company_name?.trim() || "(Sans nom)"}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Fournisseur
+        <select
+          value={valeurs.fournisseurId}
+          onChange={(e) =>
+            e.target.value === NOUVEAU_FOURNISSEUR ? onNouveauFournisseur() : maj("fournisseurId", e.target.value)
+          }
+        >
+          <option value="">Choisir...</option>
+          {fournisseurs.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.nom}
+            </option>
+          ))}
+          <option value={NOUVEAU_FOURNISSEUR}>+ Nouveau fournisseur...</option>
+        </select>
+      </label>
+      <label>
+        N° de la facture fournisseur (optionnel)
+        <input type="text" value={valeurs.numeroFacture} onChange={(e) => maj("numeroFacture", e.target.value)} />
+      </label>
+      <div className="achat-ligne-champs">
+        <label>
+          TVA
+          <select value={String(valeurs.tauxTVA)} onChange={(e) => maj("tauxTVA", Number(e.target.value))}>
+            {TAUX_TVA_ACHAT.map((t) => (
+              <option key={t} value={t}>
+                {t} %
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Timbre fiscal
+          <input
+            type="number"
+            step="0.001"
+            min="0"
+            placeholder="0,000"
+            value={valeurs.timbre}
+            onChange={(e) => maj("timbre", e.target.value)}
+          />
+        </label>
+      </div>
+      <label>
+        Retenue à la source
+        <select
+          value={choixRetenue(valeurs.retenueManuelle)}
+          onChange={(e) => maj("retenueManuelle", retenueDepuisChoix(e.target.value))}
+        >
+          <option value="auto">{libelleAuto}</option>
+          <option value="aucune">Aucune retenue</option>
+          {TAUX_RS_POSSIBLES.map((t) => (
+            <option key={t} value={String(t)}>
+              {t === 0 ? "0 % (exonéré, certificat à 0)" : formatTaux(t)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="field-hint">
+        HT {formatMontant(m.htM / 1000)} · TVA {formatMontant(m.tvaM / 1000)} · TTC {formatMontant(m.ttcM / 1000)}
+        {m.timbreM ? ` (+ timbre ${formatMontant(m.timbreM / 1000)})` : ""}
+        {rs.applique && rs.taux !== null
+          ? ` — retenue ${formatTaux(rs.taux)} : ${formatMontant(rs.montantRSM / 1000)} DT, net à payer ${formatMontant(
+              (rs.netM + m.timbreM) / 1000
+            )} DT`
+          : ""}
+        {rs.probleme ? ` — ${rs.probleme}` : ""}
+      </p>
+    </>
+  );
+}
+
+export default function Achats({ companies = [], activeCompany = null }) {
   const [achats, setAchats] = useState([]);
-  const [photosEnAttente, setPhotosEnAttente] = useState([]);
+  const [fournisseurs, setFournisseurs] = useState([]);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState(null);
   const [confirmSuppressionId, setConfirmSuppressionId] = useState(null);
-
-  // Renommage d'une photo encore en attente (voir startRenommage) : agit
-  // directement sur le fichier Drive, pour retrouver une facture plus
-  // facilement que par son nom auto-genere a l'envoi depuis le telephone.
-  const [renommageId, setRenommageId] = useState(null); // id Drive de la photo en cours de renommage
-  const [nouveauNomPhoto, setNouveauNomPhoto] = useState("");
-  const [confirmSuppressionPhotoId, setConfirmSuppressionPhotoId] = useState(null); // id Drive
-
-  // Photo en cours de traitement (voir handleTraiter) : { fileId,
-  // nomOriginal, nom, dataUrl, montant, date } pendant que l'utilisateur
-  // confirme/corrige le montant devine par l'OCR avant d'enregistrer
-  // l'achat. `nom` est modifiable (voir le champ dans la modale) : si
-  // different de `nomOriginal` au moment d'enregistrer, le fichier Drive est
-  // renomme en meme temps.
-  const [traitement, setTraitement] = useState(null);
-  const [traitementEnCours, setTraitementEnCours] = useState(false);
-  const [confirmSuppressionTraitementPhoto, setConfirmSuppressionTraitementPhoto] = useState(false);
 
   // Photo deja enregistree, affichee en grand (voir handleVoirPhoto) :
   // { nom, dataUrl }.
   const [photoAffichee, setPhotoAffichee] = useState(null);
 
+  // Achat en cours de saisie (nouvel achat : id null, voir startNouvelAchat)
+  // ou de modification (voir startEdition).
+  const [edition, setEdition] = useState(null);
+
+  // Creation d'un fournisseur depuis la fiche d'un achat : { valeurs } - le
+  // nouveau fournisseur est ensuite choisi automatiquement sur cet achat.
+  const [nouveauFournisseur, setNouveauFournisseur] = useState(null);
+
+  // Export TEJ : { entrepriseId, mois: "AAAA-MM", apercu, resultat, erreur }
+  const [tej, setTej] = useState(null);
+
   async function refresh() {
     setLoading(true);
-    const [listeAchats, listePhotos] = await Promise.all([
+    const [listeAchats, listeFournisseurs] = await Promise.all([
       window.api.listAchats(),
-      window.api.listPhotosAchatsEnAttente(),
+      window.api.listFournisseurs(),
     ]);
     setAchats(listeAchats);
-    setPhotosEnAttente(listePhotos);
+    setFournisseurs(listeFournisseurs);
     setLoading(false);
   }
 
@@ -81,88 +210,6 @@ export default function Achats() {
       .map(([cle, montant]) => ({ cle, label: cle === "Sans date" ? cle : formatMois(cle), montant }));
   }, [achats]);
 
-  async function handleTraiter(photo) {
-    setStatus(null);
-    setTraitementEnCours(true);
-    setConfirmSuppressionTraitementPhoto(false);
-    setTraitement({ fileId: photo.id, nomOriginal: photo.name, nom: photo.name, dataUrl: "", montant: "", date: aujourdHui() });
-    try {
-      const { dataUrl, montantDevine } = await window.api.analyserPhotoAchat(photo.id, photo.name);
-      setTraitement((t) =>
-        t && t.fileId === photo.id
-          ? { ...t, dataUrl, montant: montantDevine !== null && montantDevine !== undefined ? String(montantDevine) : "" }
-          : t
-      );
-    } catch (err) {
-      setStatus({ kind: "error", text: String(err?.message || err) });
-      setTraitement(null);
-    } finally {
-      setTraitementEnCours(false);
-    }
-  }
-
-  async function handleEnregistrer(e) {
-    e.preventDefault();
-    if (!traitement) return;
-    setStatus(null);
-    try {
-      const nomFinal = traitement.nom.trim() || traitement.nomOriginal;
-      if (nomFinal !== traitement.nomOriginal) {
-        await window.api.renommerPhotoAchat(traitement.fileId, nomFinal);
-      }
-      await window.api.enregistrerAchat({
-        date: traitement.date,
-        montant: Number(traitement.montant),
-        photoFileId: traitement.fileId,
-        photoNom: nomFinal,
-      });
-      setTraitement(null);
-      await refresh();
-    } catch (err) {
-      setStatus({ kind: "error", text: String(err?.message || err) });
-    }
-  }
-
-  async function handleSupprimerPhotoTraitement() {
-    if (!traitement) return;
-    setStatus(null);
-    try {
-      await window.api.supprimerPhotoAchat(traitement.fileId);
-      setTraitement(null);
-      setConfirmSuppressionTraitementPhoto(false);
-      await refresh();
-    } catch (err) {
-      setStatus({ kind: "error", text: String(err?.message || err) });
-    }
-  }
-
-  function startRenommage(photo) {
-    setRenommageId(photo.id);
-    setNouveauNomPhoto(photo.name);
-  }
-
-  async function handleEnregistrerRenommage(photo) {
-    setStatus(null);
-    try {
-      await window.api.renommerPhotoAchat(photo.id, nouveauNomPhoto.trim() || photo.name);
-      setRenommageId(null);
-      await refresh();
-    } catch (err) {
-      setStatus({ kind: "error", text: String(err?.message || err) });
-    }
-  }
-
-  async function handleSupprimerPhotoEnAttente(fileId) {
-    setStatus(null);
-    try {
-      await window.api.supprimerPhotoAchat(fileId);
-      setConfirmSuppressionPhotoId(null);
-      await refresh();
-    } catch (err) {
-      setStatus({ kind: "error", text: String(err?.message || err) });
-    }
-  }
-
   async function handleVoirPhoto(achat) {
     setStatus(null);
     setPhotoAffichee({ nom: achat.photoNom, dataUrl: "" });
@@ -175,6 +222,116 @@ export default function Achats() {
     }
   }
 
+  function startNouvelAchat() {
+    setStatus(null);
+    setEdition({ id: null, date: aujourdHui(), montant: "", ...detailsVides(activeCompany?.id) });
+  }
+
+  function startEdition(achat) {
+    setStatus(null);
+    setEdition({
+      id: achat.id,
+      date: achat.date || "",
+      montant: achat.montant ?? "",
+      entrepriseId: achat.entrepriseId || "",
+      fournisseurId: achat.fournisseurId || "",
+      numeroFacture: achat.numeroFacture || "",
+      tauxTVA: achat.tauxTVA ?? 19,
+      timbre: achat.timbre ? String(achat.timbre) : "",
+      retenueManuelle: achat.retenueManuelle || null,
+    });
+  }
+
+  // Enregistre un nouvel achat (saisie manuelle depuis la facture papier,
+  // demande du 6/12/2026 - plus de photo/OCR) ou les modifications d'un achat
+  // existant. Fournisseur et entreprise obligatoires : sans eux, l'achat ne
+  // peut pas figurer dans l'export TEJ.
+  async function handleEnregistrerEdition(e) {
+    e.preventDefault();
+    if (!edition) return;
+    const { id, erreur, ...champs } = edition;
+    if (!champs.fournisseurId || !champs.entrepriseId) {
+      setEdition((v) => ({ ...v, erreur: "Choisissez l'entreprise et le fournisseur (ou créez-le)." }));
+      return;
+    }
+    if (!(Number(champs.montant) > 0)) {
+      setEdition((v) => ({ ...v, erreur: "Indiquez le montant total de la facture." }));
+      return;
+    }
+    const donnees = { ...champs, montant: Number(champs.montant), timbre: Number(champs.timbre) || 0 };
+    try {
+      if (id) await window.api.mettreAJourAchat(id, donnees);
+      else await window.api.enregistrerAchat(donnees);
+      setEdition(null);
+      await refresh();
+    } catch (err) {
+      setEdition((v) => ({ ...v, erreur: String(err?.message || err) }));
+    }
+  }
+
+  async function handleCreerFournisseur(e) {
+    e.preventDefault();
+    if (!nouveauFournisseur) return;
+    try {
+      const cree = await window.api.addFournisseur(nouveauFournisseur.valeurs);
+      setFournisseurs(await window.api.listFournisseurs());
+      setEdition((v) => (v ? { ...v, fournisseurId: cree.id, erreur: "" } : v));
+      setNouveauFournisseur(null);
+    } catch (err) {
+      setStatus({ kind: "error", text: String(err?.message || err) });
+    }
+  }
+
+  function ouvrirNouveauFournisseur() {
+    setNouveauFournisseur({
+      valeurs: {
+        nom: "",
+        typeIdentifiant: "MF",
+        identifiant: "",
+        dateNaissance: "",
+        categorie: "PM",
+        adresse: "",
+        email: "",
+        telephone: "",
+        regimeRS: "",
+      },
+    });
+  }
+
+  async function chargerApercuTej(entrepriseId, mois) {
+    setTej((t) => ({ ...t, entrepriseId, mois, apercu: null, resultat: null, erreur: null }));
+    if (!entrepriseId || !/^\d{4}-\d{2}$/.test(mois)) return;
+    try {
+      const [annee, mm] = mois.split("-");
+      const apercu = await window.api.apercuTej({ entrepriseId, annee, mois: mm });
+      setTej((t) => (t && t.entrepriseId === entrepriseId && t.mois === mois ? { ...t, apercu } : t));
+    } catch (err) {
+      setTej((t) => ({ ...t, erreur: String(err?.message || err) }));
+    }
+  }
+
+  function ouvrirTej() {
+    setStatus(null);
+    const entrepriseId = activeCompany?.id || companies[0]?.id || "";
+    const mois = moisPrecedent();
+    setTej({ entrepriseId, mois, apercu: null, resultat: null, erreur: null });
+    chargerApercuTej(entrepriseId, mois);
+  }
+
+  async function handleExporterTej() {
+    if (!tej) return;
+    try {
+      const [annee, mm] = tej.mois.split("-");
+      const resultat = await window.api.exporterTej({ entrepriseId: tej.entrepriseId, annee, mois: mm });
+      setTej((t) => ({ ...t, resultat, erreur: null }));
+    } catch (err) {
+      setTej((t) => ({ ...t, erreur: String(err?.message || err) }));
+    }
+  }
+
+  const nomEntreprise = (id) => companies.find((c) => c.id === id)?.company_name?.trim() || "";
+  const fournisseurParId = (id) => fournisseurs.find((f) => f.id === id) || null;
+
   async function handleSupprimer(id) {
     await window.api.supprimerAchat(id);
     setConfirmSuppressionId(null);
@@ -184,15 +341,23 @@ export default function Achats() {
   if (loading) return <div className="page">Chargement...</div>;
 
   return (
-    <div className="page">
+    <div className="page page-wide">
       <div className="page-header-row">
         <div>
-          <h1>Achats de matieres premieres</h1>
+          <h1>Achats</h1>
           <p className="subtitle">
-            Journal des factures d&apos;achat (matieres premieres), communes aux deux entreprises : montant et photo
-            uniquement, independant du stock. Prenez la facture en photo depuis votre telephone (page mobile dediee)
-            pour qu&apos;elle apparaisse ici, pretes a traiter.
+            Journal des factures d&apos;achat (fournisseurs), indépendant du stock. Saisissez chaque facture à partir
+            du papier, avec son fournisseur et l&apos;entreprise acheteuse, pour pouvoir exporter les certificats de
+            retenue à la source vers TEJ.
           </p>
+        </div>
+        <div className="page-header-actions">
+          <button type="button" className="btn primary" onClick={startNouvelAchat}>
+            + Nouvel achat
+          </button>
+          <button type="button" className="btn secondary" onClick={ouvrirTej}>
+            Exporter pour TEJ (XML)
+          </button>
         </div>
       </div>
 
@@ -202,93 +367,7 @@ export default function Achats() {
         </p>
       )}
 
-      <h2 className="section-title">Photos en attente de traitement</h2>
-      {photosEnAttente.length === 0 ? (
-        <p className="subtitle">Aucune nouvelle photo. Celles prises depuis votre telephone apparaissent ici.</p>
-      ) : (
-        <table className="invoices-table">
-          <thead>
-            <tr>
-              <th>Photo</th>
-              <th>Deposee le</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {photosEnAttente.map((p) => (
-              <tr key={p.id}>
-                <td>
-                  {renommageId === p.id ? (
-                    <input
-                      type="text"
-                      autoFocus
-                      value={nouveauNomPhoto}
-                      onChange={(e) => setNouveauNomPhoto(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") handleEnregistrerRenommage(p);
-                        if (e.key === "Escape") setRenommageId(null);
-                      }}
-                    />
-                  ) : (
-                    p.name
-                  )}
-                </td>
-                <td>{p.createdTime ? new Date(p.createdTime).toLocaleString("fr-FR") : "—"}</td>
-                <td className="invoices-actions">
-                  {renommageId === p.id ? (
-                    <>
-                      <button type="button" className="btn secondary" onClick={() => handleEnregistrerRenommage(p)}>
-                        Enregistrer
-                      </button>
-                      <button type="button" className="btn secondary" onClick={() => setRenommageId(null)}>
-                        Annuler
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button type="button" className="btn primary" onClick={() => handleTraiter(p)}>
-                        Traiter cette photo
-                      </button>
-                      <button type="button" className="btn secondary" onClick={() => startRenommage(p)}>
-                        Renommer
-                      </button>
-                      {confirmSuppressionPhotoId === p.id ? (
-                        <>
-                          <button
-                            type="button"
-                            className="btn link"
-                            onClick={() => handleSupprimerPhotoEnAttente(p.id)}
-                          >
-                            Confirmer
-                          </button>
-                          <button
-                            type="button"
-                            className="btn secondary"
-                            onClick={() => setConfirmSuppressionPhotoId(null)}
-                          >
-                            Annuler
-                          </button>
-                        </>
-                      ) : (
-                        <button
-                          type="button"
-                          className="btn icon"
-                          onClick={() => setConfirmSuppressionPhotoId(p.id)}
-                          aria-label="Supprimer cette photo"
-                        >
-                          &times;
-                        </button>
-                      )}
-                    </>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-
-      <h2 className="section-title" style={{ marginTop: "2em" }}>
+      <h2 className="section-title">
         Historique des achats
         <span className="subtitle" style={{ display: "inline", marginLeft: "0.75em", fontWeight: 400 }}>
           {achats.length > 0 ? `Total : ${formatMontant(total)} DT` : ""}
@@ -311,19 +390,49 @@ export default function Achats() {
           <thead>
             <tr>
               <th>Date</th>
+              <th>Entreprise</th>
+              <th>Fournisseur</th>
+              <th>N° facture</th>
               <th>Montant</th>
+              <th>Retenue</th>
               <th></th>
             </tr>
           </thead>
           <tbody>
-            {achats.map((a) => (
+            {achats.map((a) => {
+              const fournisseur = fournisseurParId(a.fournisseurId);
+              const rs = retenueAchat(a, fournisseur);
+              return (
               <tr key={a.id}>
                 <td>{a.date ? new Date(a.date).toLocaleDateString("fr-FR") : "—"}</td>
+                <td>{nomEntreprise(a.entrepriseId) || <span className="subtitle">à choisir</span>}</td>
+                <td dir={/[؀-ۿ]/.test(fournisseur?.nom || "") ? "rtl" : "ltr"}>
+                  {fournisseur?.nom || <span className="subtitle">à choisir</span>}
+                </td>
+                <td>{a.numeroFacture || "—"}</td>
                 <td style={{ fontWeight: 600 }}>{formatMontant(a.montant)}</td>
+                <td>
+                  {rs.applique ? (
+                    rs.taux === null ? (
+                      <span className="badge badge-probable">{rs.probleme || "à compléter"}</span>
+                    ) : (
+                      `${formatTaux(rs.taux)} · ${formatMontant(rs.montantRSM / 1000)}`
+                    )
+                  ) : (
+                    "—"
+                  )}
+                </td>
                 <td className="invoices-actions">
-                  <button type="button" className="btn secondary" onClick={() => handleVoirPhoto(a)}>
-                    Voir la photo
+                  <button type="button" className="btn secondary" onClick={() => startEdition(a)}>
+                    Modifier
                   </button>
+                  {/* Photo uniquement pour les achats saisis avant le 6/12/2026,
+                      via l'ancienne page mobile (supprimee depuis). */}
+                  {a.photoFileId && (
+                    <button type="button" className="btn secondary" onClick={() => handleVoirPhoto(a)}>
+                      Voir la photo
+                    </button>
+                  )}
                   {confirmSuppressionId === a.id ? (
                     <>
                       <button type="button" className="btn link" onClick={() => handleSupprimer(a.id)}>
@@ -345,108 +454,189 @@ export default function Achats() {
                   )}
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       )}
 
-      {traitement && (
-        <div
-          className="modal-overlay"
-          onClick={() => {
-            if (!traitementEnCours) {
-              setTraitement(null);
-              setConfirmSuppressionTraitementPhoto(false);
-            }
-          }}
-        >
-          <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleEnregistrer}>
-            <h2 className="section-title">Confirmer cet achat</h2>
-            {traitement.dataUrl ? (
-              <img
-                src={traitement.dataUrl}
-                alt={traitement.nom}
-                style={{ maxWidth: "100%", maxHeight: "40vh", objectFit: "contain", marginBottom: "1em" }}
-              />
-            ) : (
-              <p className="field-hint">Analyse de la photo en cours (lecture du montant)...</p>
-            )}
-            <p className="field-hint">
-              Montant devine automatiquement par lecture de la photo — verifiez-le et corrigez-le si besoin avant
-              d&apos;enregistrer.
-            </p>
+      {edition && (
+        <div className="modal-overlay" onClick={() => setEdition(null)}>
+          <form className="modal modal-scroll" onClick={(e) => e.stopPropagation()} onSubmit={handleEnregistrerEdition}>
+            <h2 className="section-title">{edition.id ? "Modifier l'achat" : "Nouvel achat"}</h2>
             <label>
-              Nom de la photo
-              <input
-                type="text"
-                value={traitement.nom}
-                onChange={(e) => setTraitement((t) => ({ ...t, nom: e.target.value }))}
-              />
-            </label>
-            <label>
-              Montant
+              Montant total de la facture (TTC, timbre compris)
               <input
                 type="number"
                 step="0.001"
-                autoFocus
                 required
-                value={traitement.montant}
-                onChange={(e) => setTraitement((t) => ({ ...t, montant: e.target.value }))}
+                value={edition.montant}
+                onChange={(e) => setEdition((v) => ({ ...v, montant: e.target.value }))}
               />
             </label>
             <label>
-              Date
+              Date (= date de paiement pour TEJ)
               <input
                 type="date"
                 required
-                value={traitement.date}
-                onChange={(e) => setTraitement((t) => ({ ...t, date: e.target.value }))}
+                value={edition.date}
+                onChange={(e) => setEdition((v) => ({ ...v, date: e.target.value }))}
               />
             </label>
+            <ChampsDetailAchat
+              valeurs={edition}
+              maj={(champ, valeur) => setEdition((v) => ({ ...v, [champ]: valeur }))}
+              companies={companies}
+              fournisseurs={fournisseurs}
+              onNouveauFournisseur={ouvrirNouveauFournisseur}
+            />
+            {edition.erreur && <p className="status error">{edition.erreur}</p>}
             <div className="actions">
-              <button type="submit" className="btn primary" disabled={!traitement.dataUrl}>
+              <button type="submit" className="btn primary">
                 Enregistrer
               </button>
-              <button
-                type="button"
-                className="btn secondary"
-                onClick={() => {
-                  setTraitement(null);
-                  setConfirmSuppressionTraitementPhoto(false);
-                }}
-              >
+              <button type="button" className="btn secondary" onClick={() => setEdition(null)}>
                 Annuler
               </button>
-              {confirmSuppressionTraitementPhoto ? (
-                <>
-                  <button type="button" className="btn link" onClick={handleSupprimerPhotoTraitement}>
-                    Confirmer la suppression
-                  </button>
-                  <button
-                    type="button"
-                    className="btn secondary"
-                    onClick={() => setConfirmSuppressionTraitementPhoto(false)}
-                  >
-                    Annuler
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  className="btn link"
-                  onClick={() => setConfirmSuppressionTraitementPhoto(true)}
-                >
-                  Supprimer cette photo
-                </button>
-              )}
             </div>
           </form>
         </div>
       )}
 
+      {nouveauFournisseur && (
+        <div className="modal-overlay" onClick={() => setNouveauFournisseur(null)}>
+          <form className="modal modal-scroll" onClick={(e) => e.stopPropagation()} onSubmit={handleCreerFournisseur}>
+            <h2 className="section-title">Nouveau fournisseur</h2>
+            <FormulaireFournisseur
+              valeurs={nouveauFournisseur.valeurs}
+              maj={(champ, valeur) =>
+                setNouveauFournisseur((n) => ({ ...n, valeurs: { ...n.valeurs, [champ]: valeur } }))
+              }
+            />
+            <div className="actions">
+              <button type="submit" className="btn primary">
+                Ajouter
+              </button>
+              <button type="button" className="btn secondary" onClick={() => setNouveauFournisseur(null)}>
+                Annuler
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {tej && (
+        <div className="modal-overlay" onClick={() => setTej(null)}>
+          <div className="modal modal-scroll modal-large" onClick={(e) => e.stopPropagation()}>
+            <h2 className="section-title">Certificats de retenue à la source — fichier TEJ</h2>
+            <p className="field-hint">
+              Un fichier par entreprise et par mois de paiement, à déposer sur tej.finances.gov.tn avant le 28 du mois
+              suivant.
+            </p>
+            <div className="achat-ligne-champs">
+              <label>
+                Entreprise
+                <select value={tej.entrepriseId} onChange={(e) => chargerApercuTej(e.target.value, tej.mois)}>
+                  {companies.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.company_name?.trim() || "(Sans nom)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Mois de paiement
+                <input
+                  type="month"
+                  value={tej.mois}
+                  onChange={(e) => chargerApercuTej(tej.entrepriseId, e.target.value)}
+                />
+              </label>
+            </div>
+
+            {tej.erreur && <p className="status error">{tej.erreur}</p>}
+            {!tej.apercu && !tej.erreur && <p className="field-hint">Préparation...</p>}
+            {tej.apercu && (
+              <>
+                {tej.apercu.avertissements.map((t) => (
+                  <p key={t} className="tej-avertissement">
+                    {t}
+                  </p>
+                ))}
+                {tej.apercu.erreurs.length > 0 && (
+                  <div className="tej-erreurs">
+                    <p>À corriger avant de pouvoir créer le fichier :</p>
+                    <ul>
+                      {tej.apercu.erreurs.map((t) => (
+                        <li key={t}>{t}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {tej.apercu.certificats.length > 0 && (
+                  <table className="invoices-table">
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Fournisseur</th>
+                        <th>Taux</th>
+                        <th>TTC</th>
+                        <th>Retenue</th>
+                        <th>Net servi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {tej.apercu.certificats.map((c) => (
+                        <tr key={c.achatId}>
+                          <td>{new Date(c.date).toLocaleDateString("fr-FR")}</td>
+                          <td>{c.fournisseur}</td>
+                          <td>{formatTaux(c.taux)}</td>
+                          <td>{formatMontant(c.ttc)}</td>
+                          <td style={{ fontWeight: 600 }}>{formatMontant(c.montantRS)}</td>
+                          <td>{formatMontant(c.net)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+                {tej.apercu.certificats.length > 0 && (
+                  <p className="field-hint">
+                    {tej.apercu.certificats.length} certificat(s) — total des retenues :{" "}
+                    <b>{formatMontant(tej.apercu.totalRS)} DT</b>
+                    {tej.apercu.nomFichier ? ` — fichier ${tej.apercu.nomFichier}` : ""}
+                  </p>
+                )}
+              </>
+            )}
+
+            {tej.resultat && (
+              <p className="status ok">
+                Fichier créé : {tej.resultat.nomFichier} ({tej.resultat.nombre} certificat(s)).{" "}
+                <button
+                  type="button"
+                  className="btn secondary"
+                  onClick={() => window.api.afficherFichierTej(tej.resultat.chemin)}
+                >
+                  Afficher dans le dossier
+                </button>
+              </p>
+            )}
+
+            <div className="actions">
+              <button type="button" className="btn primary" disabled={!tej.apercu?.pret} onClick={handleExporterTej}>
+                Créer le fichier XML
+              </button>
+              <button type="button" className="btn secondary" onClick={() => setTej(null)}>
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {photoAffichee && (
         <div className="modal-overlay" onClick={() => setPhotoAffichee(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
+          <div className="modal modal-scroll" onClick={(e) => e.stopPropagation()}>
             <h2 className="section-title">{photoAffichee.nom}</h2>
             {photoAffichee.dataUrl ? (
               <img

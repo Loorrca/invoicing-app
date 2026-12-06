@@ -55,3 +55,6 @@ jobs:
         with:
           name: facturation-windows-installer
           path: release/*.exe"
+
+      - name: Tester les calculs
+        run: npm test

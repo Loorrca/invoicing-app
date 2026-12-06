@@ -11,5 +11,9 @@
 // calculerTotaux dans NewInvoice.jsx). En cas de changement de taux,
 // modifier les DEUX fichiers (src/utils/taxRates.js et
 // electron/lib/taxRates.js) avec la meme valeur.
+// Depuis le 6/12/2026, le taux de TVA est reglable par entreprise (onglet
+// Parametres, champ taux_tva) et enregistre sur chaque facture (tauxTva) :
+// TAUX_TVA n'est plus que la valeur par defaut (factures plus anciennes,
+// entreprise sans reglage).
 export const TAUX_TVA = 0.19;
 export const TAUX_FODEC = 0.01;

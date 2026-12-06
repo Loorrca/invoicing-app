@@ -30,8 +30,13 @@ function formatMontant(n) {
 // affichage, et on reutilise ce prix arrondi pour le Total de la ligne : le
 // P.U.HT imprime x la Qte imprimee redonne alors exactement le Total imprime,
 // au lieu de deux chiffres qui ne se recoupent pas sur le papier.
+// Arrondi en deux temps (corrige le 6/12/2026, voir test/calculs-facture.test.js) :
+// d'abord au millionieme pour effacer le "bruit" des nombres a virgule
+// flottante (2,650 x 0,19 donne 0,50349999... au lieu de 0,5035), puis au
+// millime, demi-millime vers le haut. Sans la premiere etape, un montant
+// tombant pile sur un demi-millime etait parfois arrondi vers le bas.
 function arrondirMillime(n) {
-  return Math.round((Number(n) || 0) * 1000) / 1000;
+  return Math.round(Math.round((Number(n) || 0) * 1e6) / 1000) / 1000;
 }
 
 function formatDate(d) {
@@ -73,11 +78,23 @@ function formatDate(d) {
 // alors exactement sur la part de TOTAL T.T.C de cette ligne, au millime
 // pres — donc la facture correspond exactement au prix engage dans l'appel
 // d'offres, quelle que soit la quantite.
-function calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc) {
+// Taux de TVA (en %) d'une facture : celui enregistre sur la facture a sa
+// creation (champ tauxTva, depuis le 6/12/2026 : taux reglable par
+// entreprise dans l'onglet Parametres), sinon le taux historique de 19 %
+// (TAUX_TVA) pour toutes les factures enregistrees avant.
+function tauxTvaFacture(invoice) {
+  const t = Number(invoice?.tauxTva);
+  return Number.isFinite(t) && t >= 0 && t <= 100 && invoice?.tauxTva !== "" && invoice?.tauxTva !== null
+    ? t
+    : TAUX_TVA * 100;
+}
+
+function calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc, tauxTvaPct = TAUX_TVA * 100) {
   const tauxFodec = avecFodec ? TAUX_FODEC : 0;
+  const tauxTva = tauxTvaPct / 100;
   let ht;
   if (prixImposesTtc) {
-    const diviseurTtc = (1 + tauxFodec) * (1 + TAUX_TVA);
+    const diviseurTtc = (1 + tauxFodec) * (1 + tauxTva);
     ht = lignes.reduce(
       (s, l) => s + (Number(l.quantite) || 0) * (arrondirMillime(l.prixUnitaire) / diviseurTtc),
       0
@@ -91,7 +108,7 @@ function calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc) {
     ht = lignes.reduce((s, l) => s + (Number(l.quantite) || 0) * arrondirMillime(l.prixUnitaire), 0);
   }
   const fodec = avecFodec ? ht * TAUX_FODEC : 0;
-  const tva = (ht + fodec) * TAUX_TVA;
+  const tva = (ht + fodec) * tauxTva;
   const ttc = ht + fodec + tva;
   const timbreApplique = avecTimbre ? Number(timbre) || 0 : 0;
   const totalGeneral = ttc + timbreApplique;
@@ -147,12 +164,14 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
   const avecFodec = invoice.avecFodec !== false;
   const avecTimbre = !!invoice.avecTimbre;
   const prixImposesTtc = !!invoice.prixImposesTtc;
+  const tauxTvaPct = tauxTvaFacture(invoice);
   const { ht, fodec, tva, ttc, timbre, totalGeneral } = calculerTotaux(
     lignes,
     avecFodec,
     avecTimbre,
     invoice.timbre,
-    prixImposesTtc
+    prixImposesTtc,
+    tauxTvaPct
   );
   const montantLettres = montantEnLettresDT(totalGeneral);
 
@@ -197,7 +216,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
     <div class="totaux-strip">
       <div class="totaux-item"><span class="ti-label">P.T.H.T</span><span class="ti-val">${formatMontant(ht)}</span></div>
       ${avecFodec ? `<div class="totaux-item"><span class="ti-label">FODEC ${TAUX_FODEC * 100}%</span><span class="ti-val">${formatMontant(fodec)}</span></div>` : ""}
-      <div class="totaux-item"><span class="ti-label">T.V.A ${TAUX_TVA * 100}%</span><span class="ti-val">${formatMontant(tva)}</span></div>
+      <div class="totaux-item"><span class="ti-label">T.V.A ${String(tauxTvaPct).replace(".", ",")}%</span><span class="ti-val">${formatMontant(tva)}</span></div>
       ${timbre > 0 ? `<div class="totaux-item"><span class="ti-label">Timbre fiscal</span><span class="ti-val">${formatMontant(timbre)}</span></div>` : ""}
     </div>
     <table class="totaux-final">
@@ -214,7 +233,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
     <table>
       <tr><td class="label">P.T.H.T</td><td class="val">${formatMontant(ht)}</td></tr>
       ${avecFodec ? `<tr><td class="label">FODEC ${TAUX_FODEC * 100}%</td><td class="val">${formatMontant(fodec)}</td></tr>` : ""}
-      <tr><td class="label">T.V.A ${TAUX_TVA * 100}%</td><td class="val">${formatMontant(tva)}</td></tr>
+      <tr><td class="label">T.V.A ${String(tauxTvaPct).replace(".", ",")}%</td><td class="val">${formatMontant(tva)}</td></tr>
       ${timbre > 0
         ? `<tr class="ttc"><td class="label">TOTAL T.T.C</td><td class="val">${formatMontant(ttc)}</td></tr>
       <tr><td class="label">Timbre fiscal</td><td class="val">${formatMontant(timbre)}</td></tr>
@@ -367,29 +386,59 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
   .variant-classic .company img {
     /* Nouveau logo complet (icone + TEXBANNER + accroche), ratio ~2,2:1 -
        boite proportionnee a ce ratio (contrairement a l'ancienne 45/22,
-       trop etroite) pour l'afficher nettement plus grand sans le deformer. */
-    max-height: 30mm;
-    max-width: 66mm;
+       trop etroite) pour l'afficher nettement plus grand sans le deformer.
+       Ramene a 54x25mm pour laisser la place a l'encadre "FACTURE" a droite
+       sans faire passer l'adresse de l'entreprise sur deux lignes. */
+    max-height: 25mm;
+    max-width: 54mm;
   }
   .variant-classic table.lignes th {
     background: #0c1d40;
-  }
-  .variant-classic .invoice-meta .title {
-    color: #0c1d40;
   }
   /* Trait sous l'en-tete (entre l'en-tete et les encadres client/references)
      en rouge de la charte au lieu du noir (demande du 3/12/2026). */
   .variant-classic .letterhead {
     border-bottom-color: #d20a14;
+    gap: 3mm;
   }
-  /* N° de facture en noir (plus en rouge) et date plus grande et plus
-     visible (demande du 3/12/2026). */
+  .variant-classic .company .meta {
+    white-space: nowrap;
+  }
+  /* Encadre "FACTURE" en haut a droite, mis en avant (option "bandeau"
+     choisie le 3/12/2026) : cadre marine arrondi, bandeau marine plein avec
+     FACTURE en blanc, puis N° (noir) et date en dessous. Decale de 3mm du
+     bord droit de la zone imprimable (comme "Arretee la presente
+     facture..." et les encadres banque/signature) pour que le bandeau ne
+     touche jamais la marge droite non imprimable de l'imprimante. */
+  .variant-classic .invoice-meta {
+    flex: 0 0 auto;
+    margin-right: 3mm;
+    border: 1.8px solid #0c1d40;
+    border-radius: 2.5mm;
+    overflow: hidden;
+    padding: 0 0 2.5mm;
+    text-align: center;
+  }
+  .variant-classic .invoice-meta p {
+    white-space: nowrap;
+  }
+  .variant-classic .invoice-meta .title {
+    font-size: 16pt;
+    background: #0c1d40;
+    color: #fff;
+    padding: 1.5mm 3.5mm;
+    margin: 0 0 2mm;
+    letter-spacing: 1.5px;
+  }
   .variant-classic .invoice-meta .numero {
     color: #000;
+    font-size: 15pt;
+    margin: 0 3.5mm 1mm;
   }
   .variant-classic .invoice-meta .line {
-    font-size: 12.5pt;
+    font-size: 11.5pt;
     font-weight: 600;
+    margin: 0 3.5mm;
   }
   .variant-classic .totaux tr.ttc td,
   .variant-classic .totaux tr.net td {
@@ -617,4 +666,4 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
 </html>`;
 }
 
-module.exports = { renderInvoiceHtml, calculerTotaux };
+module.exports = { renderInvoiceHtml, calculerTotaux, tauxTvaFacture };

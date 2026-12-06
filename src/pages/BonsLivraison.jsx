@@ -16,10 +16,17 @@ function formatDate(d) {
 let dernierScrollTop = 0;
 let expandedYearsMemoire = null;
 
+// Filtre par periode (demande du 7/12/2026), meme principe que l'onglet
+// Factures (voir EMPTY_FILTERS dans InvoicesList.jsx), sans les montants :
+// un bon de livraison n'a pas de prix.
+const EMPTY_FILTERS = { du: "", au: "" };
+
 export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
   const [bons, setBons] = useState([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [showFilters, setShowFilters] = useState(false);
   const [status, setStatus] = useState(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
   const [printingId, setPrintingId] = useState(null);
@@ -84,10 +91,18 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
         ) {
           return false;
         }
+        if (filters.du && (b.date || "") < filters.du) return false;
+        if (filters.au && (b.date || "") > filters.au) return false;
         return true;
       })
       .sort((a, b) => (b.numero || "").localeCompare(a.numero || "", "fr", { numeric: true }));
-  }, [bons, query]);
+  }, [bons, query, filters]);
+
+  const activeFilterCount = Object.values(filters).filter((v) => v !== "").length;
+
+  function updateFilter(field, value) {
+    setFilters((f) => ({ ...f, [field]: value }));
+  }
 
   const groups = useMemo(() => {
     const map = new Map();
@@ -260,7 +275,28 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
+        <button type="button" className="btn secondary" onClick={() => setShowFilters((v) => !v)}>
+          Filtres{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+        </button>
       </div>
+
+      {showFilters && (
+        <div className="card invoices-filters">
+          <label>
+            Du
+            <input type="date" value={filters.du} onChange={(e) => updateFilter("du", e.target.value)} />
+          </label>
+          <label>
+            Au
+            <input type="date" value={filters.au} onChange={(e) => updateFilter("au", e.target.value)} />
+          </label>
+          {activeFilterCount > 0 && (
+            <button type="button" className="btn link" onClick={() => setFilters(EMPTY_FILTERS)}>
+              Réinitialiser les filtres
+            </button>
+          )}
+        </div>
+      )}
 
       {status && (
         <p className={`status ${status.kind === "ok" ? "ok" : status.kind === "error" ? "error" : ""}`}>
@@ -270,7 +306,9 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
 
       {filtered.length === 0 ? (
         <p className="subtitle">
-          {query ? "Aucun bon de livraison ne correspond a cette recherche." : "Aucun bon de livraison pour le moment."}
+          {query || activeFilterCount > 0
+            ? "Aucun bon de livraison ne correspond a cette recherche/ces filtres."
+            : "Aucun bon de livraison pour le moment."}
         </p>
       ) : (
         groups.map((g) => {

@@ -1,0 +1,9 @@
+{
+  "appId": "tn.bouzidi.facturation",
+  "appName": "Facturation",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true
+  }
+}

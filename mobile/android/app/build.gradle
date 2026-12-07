@@ -1,0 +1,79 @@
+apply plugin: 'com.android.application'
+
+// Version de l'application = version du depot (package.json a la racine, la
+// meme que l'installeur Windows). versionCode (entier croissant exige par
+// Android pour accepter une mise a jour) : 2.8.4 -> 20804.
+def paquetRacine = new groovy.json.JsonSlurper().parse(rootProject.file('../../package.json'))
+def versionApp = paquetRacine.version.toString()
+def partiesVersion = versionApp.tokenize('.').collect { it.replaceAll('[^0-9].*$', '') as int }
+def codeVersionApp = partiesVersion[0] * 10000 + partiesVersion[1] * 100 + partiesVersion[2]
+
+// Cle de signature (fichier .jks hors du depot, fourni par les "secrets" du
+// depot GitHub dans le workflow build-android.yml). Toutes les versions
+// doivent etre signees avec la MEME cle, sinon Android refuse la mise a jour.
+def cheminCle = System.getenv('ANDROID_KEYSTORE_FILE')
+
+def androidxAppCompatVersion = rootProject.ext.androidxAppCompatVersion
+def androidxCoordinatorLayoutVersion = rootProject.ext.androidxCoordinatorLayoutVersion
+def coreSplashScreenVersion = rootProject.ext.coreSplashScreenVersion
+def junitVersion = rootProject.ext.junitVersion
+def androidxJunitVersion = rootProject.ext.androidxJunitVersion
+def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
+
+android {
+    namespace = "tn.bouzidi.facturation"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "tn.bouzidi.facturation"
+        minSdkVersion rootProject.ext.minSdkVersion
+        versionCode codeVersionApp
+        versionName versionApp
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        release {
+            if (cheminCle) {
+                storeFile file(cheminCle)
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (cheminCle) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

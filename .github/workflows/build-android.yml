@@ -1,0 +1,111 @@
+name: Build Android (APK)
+
+# Construit l'application telephone (Android) sur les serveurs de GitHub,
+# comme build-windows.yml pour l'installeur Windows.
+#
+# - Pousser un tag "vX.Y.Z" (meme commande que pour Windows : npm version
+#   patch puis git push --follow-tags) : l'APK est attache a la meme Release
+#   GitHub que l'installeur Windows. Le bouton "Mise a jour" de l'application
+#   telephone le trouve la.
+# - "workflow_dispatch" : lancement manuel depuis l'onglet Actions ; l'APK est
+#   telechargeable dans les "artifacts" du run.
+#
+# Signature : Android n'installe une mise a jour que si elle est signee avec
+# la meme cle que la version deja installee. La cle vit dans les "secrets" du
+# depot (Settings > Secrets and variables > Actions) :
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+#   ANDROID_KEY_PASSWORD
+# Sans ces secrets, un APK de test (signature "debug") est construit a la
+# place : installable, mais une future version signee ne pourra pas le
+# remplacer sans desinstaller d'abord.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Recuperer le code
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Installer Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Installer le SDK Android
+        uses: android-actions/setup-android@v3
+
+      - name: Installer les dependances (telephone)
+        working-directory: mobile
+        run: npm ci
+
+      - name: Construire l'application et la copier dans le projet Android
+        working-directory: mobile
+        run: |
+          npm run build
+          npx cap sync android
+
+      - name: Cle de signature
+        id: cle
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/facturation.jks"
+            echo "fichier=$RUNNER_TEMP/facturation.jks" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Secrets de signature absents : APK de test (debug) construit."
+          fi
+
+      - name: Construire l'APK
+        working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_FILE: ${{ steps.cle.outputs.fichier }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          VERSION=$(node -p "require('../../package.json').version")
+          if [ -n "$ANDROID_KEYSTORE_FILE" ]; then
+            ./gradlew assembleRelease --no-daemon
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Facturation-$VERSION.apk"
+          else
+            ./gradlew assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/Facturation-$VERSION-test.apk"
+          fi
+
+      - name: Mettre l'APK a disposition (tout lancement)
+        uses: actions/upload-artifact@v4
+        with:
+          name: facturation-android-apk
+          path: Facturation-*.apk
+
+      - name: Attacher l'APK a la Release GitHub (tag vX.Y.Z uniquement)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.cle.outputs.fichier != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # La Release est creee par build-windows.yml (electron-builder) : on
+          # l'attend (jusqu'a 30 minutes) puis on y ajoute l'APK.
+          for i in $(seq 1 60); do
+            if gh release view "$TAG" > /dev/null 2>&1; then break; fi
+            echo "Release $TAG pas encore creee, nouvel essai dans 30 s..."
+            sleep 30
+          done
+          gh release upload "$TAG" Facturation-*.apk --clobber

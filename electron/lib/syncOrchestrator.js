@@ -3,7 +3,8 @@
 // Orchestrateur de synchronisation entre postes : un cycle complet consiste,
 // pour chacune des collections (entreprises, clients, articles, factures,
 // bons de livraison, articles suivis en stock, mouvements de stock, achats
-// de matieres premieres, fournisseurs, depots TEJ), a
+// de matieres premieres, fournisseurs, depots TEJ, operations bancaires
+// importees et verifications de paiements), a
 // telecharger la version sur Drive (voir driveSync.js), la fusionner avec
 // la copie locale par id (voir syncMerge.js), puis a ecrire le resultat
 // fusionne localement ET a le renvoyer sur Drive — pour que Drive reflete
@@ -29,6 +30,8 @@ const stockModule = require("../stock");
 const achatsModule = require("../achats");
 const fournisseursModule = require("./fournisseurs");
 const tejDepotsModule = require("./tejDepots");
+const paymentsModule = require("../payments");
+const activityImportsModule = require("./activityImports");
 
 // Chaque collection : le nom du fichier sur Drive, comment lire la version
 // locale complete (tombstones inclus), et comment remplacer la version
@@ -95,6 +98,21 @@ const COLLECTIONS = [
     nom: "tejDepots.json",
     listerLocal: () => tejDepotsModule.listAllForSync(),
     remplacerLocal: (nouveaux) => tejDepotsModule.remplacerTousLesDepots(nouveaux),
+  },
+  {
+    // Operations bancaires importees depuis BIATNET (voir
+    // lib/activityImports.js) : le fichier n'a besoin d'etre importe que sur
+    // un seul poste. Ajoute le 7/12/2026.
+    nom: "paiementsOperations.json",
+    listerLocal: () => activityImportsModule.listAllForSync(),
+    remplacerLocal: (nouveaux) => activityImportsModule.remplacerTout(nouveaux),
+  },
+  {
+    // Verifications ("C'est bien ce paiement") et associations manuelles
+    // facture <-> transaction (voir electron/payments.js).
+    nom: "paiementsVerifications.json",
+    listerLocal: () => paymentsModule.listAllOverridesForSync(),
+    remplacerLocal: (nouveaux) => paymentsModule.remplacerTousLesOverrides(nouveaux),
   },
 ];
 
@@ -270,7 +288,31 @@ async function synchroniserTejDepots() {
   }
 }
 
+// Pousse tout de suite les operations bancaires importees et les
+// verifications/associations de paiements (voir payments:* dans main.js),
+// meme principe "best-effort" que synchroniserAchats.
+// Les envois rapproches (plusieurs verifications d'affilee) passent l'un
+// apres l'autre, jamais en parallele.
+let filePaiements = Promise.resolve();
+function synchroniserPaiements() {
+  filePaiements = filePaiements.then(envoyerPaiements, envoyerPaiements);
+  return filePaiements;
+}
+
+async function envoyerPaiements() {
+  if (!estConfigure()) return;
+  for (const nom of ["paiementsOperations.json", "paiementsVerifications.json"]) {
+    const def = COLLECTIONS.find((c) => c.nom === nom);
+    try {
+      await synchroniserCollection(def);
+    } catch (err) {
+      console.error(`Sync Drive (${nom}) : echec, on continue avec les donnees locales :`, err.message || err);
+    }
+  }
+}
+
 module.exports = {
+  synchroniserPaiements,
   synchroniserTejDepots,
   initSyncOrchestrator,
   executerCycleDeSync,

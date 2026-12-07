@@ -45,9 +45,10 @@ const MANIFEST_VERSION = 1;
 
 // Les collections aussi concernees par la synchronisation entre postes
 // (voir electron/lib/syncOrchestrator.js) : une restauration doit reestampiller
-// leurs enregistrements (voir reestampiller() plus bas), les autres fichiers
-// (settings.json, payments-overrides.json, activity-imports.json) n'etant pas
-// synchronises, ils sont simplement recopies tels quels.
+// leurs enregistrements (voir reestampiller() plus bas). Les autres fichiers
+// sont recopies tels quels : settings.json n'est pas synchronise, et
+// activity-imports.json (operations BIATNET) l'est mais sa fusion ne fait
+// qu'ajouter des operations, sans notion de "version la plus recente".
 const SYNC_COLLECTION_FILES = new Set([
   "companies.json",
   "clients.json",
@@ -59,6 +60,9 @@ const SYNC_COLLECTION_FILES = new Set([
   "achats.json",
   "fournisseurs.json",
   "tejDepots.json",
+  // Verifications et associations de paiements : synchronisees depuis le
+  // 7/12/2026 (voir payments.js, enregistrements dates).
+  "payments-overrides.json",
 ]);
 
 function initBackup(userDataDirArg, documentsDirArg) {

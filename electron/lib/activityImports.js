@@ -78,8 +78,56 @@ function fusionnerImport(companyId, nomFichier, operationsLues) {
   return { nouvelles, dejaConnues: operationsLues.length - nouvelles, total: operationsLues.length };
 }
 
+// --------------------------------------------------------------------------
+// Synchronisation entre postes (voir syncOrchestrator.js, ajoutee le
+// 7/12/2026) : le fichier BIATNET n'a besoin d'etre importe que sur un seul
+// poste, les operations arrivent sur les autres par Drive.
+//
+// Un enregistrement par operation (id stable : entreprise + cle de
+// deduplication, qui ne depend que du contenu de l'operation) et un par
+// entreprise pour la date du dernier import. Une operation n'est jamais
+// supprimee ni modifiee : la fusion revient a reunir les operations connues
+// des deux cotes.
+// --------------------------------------------------------------------------
+
+function listAllForSync() {
+  const records = [];
+  for (const [companyId, entree] of Object.entries(store)) {
+    for (const [cle, operation] of Object.entries(entree.operations || {})) {
+      records.push({ id: `op::${companyId}::${cle}`, type: "operation", companyId, operation, updatedAt: "" });
+    }
+    if (entree.dernierImport) {
+      records.push({
+        id: `import::${companyId}`,
+        type: "dernierImport",
+        companyId,
+        dernierImport: entree.dernierImport,
+        updatedAt: entree.dernierImport.date || "",
+      });
+    }
+  }
+  return records;
+}
+
+function remplacerTout(records) {
+  const nouveau = {};
+  for (const rec of records || []) {
+    if (!rec || !rec.companyId) continue;
+    if (!nouveau[rec.companyId]) nouveau[rec.companyId] = { operations: {}, dernierImport: null };
+    if (rec.type === "operation" && rec.operation && rec.operation.cle) {
+      nouveau[rec.companyId].operations[rec.operation.cle] = rec.operation;
+    } else if (rec.type === "dernierImport") {
+      nouveau[rec.companyId].dernierImport = rec.dernierImport || null;
+    }
+  }
+  store = nouveau;
+  persister();
+}
+
 module.exports = {
   initActivityImports,
+  listAllForSync,
+  remplacerTout,
   aDesOperationsImportees,
   operationsImportees,
   dernierImport,

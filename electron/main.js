@@ -71,6 +71,7 @@ const {
   synchroniserBonsLivraisonAvantNumerotation,
   synchroniserAchats,
   synchroniserTejDepots,
+  synchroniserPaiements,
 } = require("./lib/syncOrchestrator");
 
 // Optionnel : si le module n'est pas installe (npm install manquant), on se
@@ -1451,9 +1452,19 @@ ipcMain.handle("payments:scan", async () => {
   }
 });
 
+// Verifications, associations et imports BIATNET sont envoyes tout de suite
+// sur Drive (voir synchroniserPaiements) : l'autre poste et le telephone les
+// recoivent sans attendre le prochain cycle de 5 minutes. Pour une
+// verification ou une association, l'envoi se fait en arriere-plan (l'ecran
+// n'attend pas le reseau) : la decision est deja enregistree localement.
+function envoyerPaiementsEnArrierePlan() {
+  synchroniserPaiements().catch((err) => console.error("Sync Drive (paiements) :", err));
+}
+
 ipcMain.handle("payments:verify", (_event, { invoiceId, operationKey, confirmer }) => {
   const company = getActiveCompany();
   verifyPayment(company.id, invoiceId, operationKey, confirmer);
+  envoyerPaiementsEnArrierePlan();
   return true;
 });
 
@@ -1464,6 +1475,7 @@ ipcMain.handle("payments:verify", (_event, { invoiceId, operationKey, confirmer 
 ipcMain.handle("payments:manualMatch", (_event, { invoiceId, operationKey, lier }) => {
   const company = getActiveCompany();
   manualMatch(company.id, invoiceId, operationKey, lier);
+  envoyerPaiementsEnArrierePlan();
   return true;
 });
 
@@ -1483,6 +1495,7 @@ ipcMain.handle("payments:importActivity", async () => {
   if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true };
   try {
     const resume = importActivityFile(company.id, result.filePaths[0]);
+    await synchroniserPaiements();
     return { ok: true, ...resume };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };

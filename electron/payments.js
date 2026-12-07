@@ -23,7 +23,27 @@ const { nomClient } = require("./lib/clientDisplay");
 
 let documentsDir = null;
 let overridesFilePath = null;
-let overrides = null; // { [companyId]: { "<invoiceId>::<source>::<ligne>": "confirmed" } }
+
+// Verifications et associations manuelles facture <-> transaction.
+//
+// Depuis la synchronisation des paiements entre postes (7/12/2026), chaque
+// decision est un enregistrement date, pour pouvoir fusionner les decisions
+// prises sur deux postes (voir syncMerge.js) :
+//   { id: "<companyId>::<invoiceId>::<source>::<ligne>", companyId,
+//     cle: "<invoiceId>::<source>::<ligne>", valeur: "confirmed" | "manual",
+//     updatedAt, deletedAt? }
+// Retirer une verification ou une association ne supprime pas
+// l'enregistrement : il est marque deletedAt (sinon l'autre poste le
+// ferait revenir a la synchronisation suivante).
+//
+// Ancien format du fichier (avant le 7/12/2026) :
+//   { [companyId]: { "<invoiceId>::<source>::<ligne>": "confirmed" | "manual" } }
+// repris automatiquement au chargement (voir loadOverrides).
+let entrees = null; // Map id -> enregistrement
+
+// Date donnee aux decisions reprises de l'ancien format : plus ancienne que
+// toute decision prise depuis, sur n'importe quel poste.
+const DATE_ANCIEN_FORMAT = "2000-01-01T00:00:00.000Z";
 
 function sanitizeForPath(name) {
   return (
@@ -40,26 +60,60 @@ function releveDirFor(company) {
   return dir;
 }
 
+function idEntree(companyId, cle) {
+  return `${companyId}::${cle}`;
+}
+
 function loadOverrides() {
+  const map = new Map();
+  let raw = null;
   try {
-    const raw = JSON.parse(fs.readFileSync(overridesFilePath, "utf-8"));
-    if (raw && typeof raw === "object") return raw;
+    raw = JSON.parse(fs.readFileSync(overridesFilePath, "utf-8"));
   } catch {
-    // pas de fichier, ou fichier invalide : on repart d'un objet vide
+    // pas de fichier, ou fichier invalide : on repart de zero
   }
-  return {};
+  if (Array.isArray(raw)) {
+    for (const rec of raw) if (rec && rec.id) map.set(rec.id, rec);
+  } else if (raw && typeof raw === "object") {
+    for (const [companyId, decisions] of Object.entries(raw)) {
+      if (!decisions || typeof decisions !== "object") continue;
+      for (const [cle, valeur] of Object.entries(decisions)) {
+        if (valeur !== "confirmed" && valeur !== "manual") continue;
+        const id = idEntree(companyId, cle);
+        map.set(id, { id, companyId, cle, valeur, updatedAt: DATE_ANCIEN_FORMAT });
+      }
+    }
+  }
+  return map;
 }
 
 function persistOverrides() {
   const tmp = `${overridesFilePath}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(overrides, null, 2), "utf-8");
+  fs.writeFileSync(tmp, JSON.stringify([...entrees.values()], null, 2), "utf-8");
   fs.renameSync(tmp, overridesFilePath);
+}
+
+function decisionActive(rec) {
+  return rec && !rec.deletedAt && (rec.valeur === "confirmed" || rec.valeur === "manual") ? rec.valeur : null;
+}
+
+function poserDecision(companyId, cle, valeur) {
+  const id = idEntree(companyId, cle);
+  entrees.set(id, { id, companyId, cle, valeur, updatedAt: new Date().toISOString() });
+}
+
+function retirerDecision(companyId, cle) {
+  const id = idEntree(companyId, cle);
+  const rec = entrees.get(id);
+  if (!rec || rec.deletedAt) return;
+  const maintenant = new Date().toISOString();
+  entrees.set(id, { ...rec, deletedAt: maintenant, updatedAt: maintenant });
 }
 
 function initPayments(userDataDir, documentsDirArg) {
   documentsDir = documentsDirArg;
   overridesFilePath = path.join(userDataDir, "payments-overrides.json");
-  overrides = loadOverrides();
+  entrees = loadOverrides();
   initActivityImports(userDataDir);
 }
 
@@ -76,51 +130,61 @@ function overrideKey(invoiceId, op) {
 }
 
 function getOverride(companyId, invoiceId, op) {
-  return overrides[companyId]?.[overrideKey(invoiceId, op)] || null;
+  return decisionActive(entrees.get(idEntree(companyId, overrideKey(invoiceId, op))));
 }
 
 // --------------------------------------------------------------------------
 // Association manuelle facture <-> transaction, independante du
 // rapprochement algorithmique : utile quand celui-ci ne propose rien (ou se
 // trompe) et que l'utilisateur sait, lui, quelle transaction paye quelle
-// facture. Reutilise le meme format de cle que les confirmations
-// ("<invoiceId>::<source>::<ligne>"), avec la valeur "manual" pour la
-// distinguer d'une confirmation ("confirmed") — compatible avec les anciens
-// fichiers payments-overrides.json, qui ne contenaient que des "confirmed".
-// Un seul lien manuel par facture : en poser un nouveau remplace l'ancien.
+// facture. Meme cle que les confirmations ("<invoiceId>::<source>::<ligne>"),
+// avec la valeur "manual" pour la distinguer d'une confirmation
+// ("confirmed"). Un seul lien manuel par facture : en poser un nouveau
+// remplace l'ancien.
 function manualMatch(companyId, invoiceId, opKeyValue, lier) {
-  if (!overrides[companyId]) overrides[companyId] = {};
   // On retire d'abord toute autre association manuelle deja posee pour
   // cette facture (une facture ne peut etre liee manuellement qu'a une
   // seule transaction a la fois).
   const prefix = `${invoiceId}::`;
-  for (const key of Object.keys(overrides[companyId])) {
-    if (key.startsWith(prefix) && overrides[companyId][key] === "manual") {
-      delete overrides[companyId][key];
+  for (const rec of [...entrees.values()]) {
+    if (rec.companyId === companyId && rec.cle.startsWith(prefix) && decisionActive(rec) === "manual") {
+      retirerDecision(companyId, rec.cle);
     }
   }
-  if (lier) {
-    overrides[companyId][`${invoiceId}::${opKeyValue}`] = "manual";
-  }
+  if (lier) poserDecision(companyId, `${invoiceId}::${opKeyValue}`, "manual");
   persistOverrides();
   return true;
 }
 
 // Toutes les associations manuelles connues pour une entreprise :
-// invoiceId -> operationKey (chaine "source::ligne").
+// invoiceId -> operationKey (chaine "source::ligne"). Si deux postes ont
+// chacun lie la meme facture a une transaction differente avant de se
+// synchroniser, c'est la decision la plus recente qui compte.
 function manualMatchesFor(companyId) {
   const out = new Map();
-  const comp = overrides[companyId];
-  if (!comp) return out;
-  for (const [key, value] of Object.entries(comp)) {
-    if (value !== "manual") continue;
-    const sep = key.indexOf("::");
+  const dates = new Map();
+  for (const rec of entrees.values()) {
+    if (rec.companyId !== companyId || decisionActive(rec) !== "manual") continue;
+    const sep = rec.cle.indexOf("::");
     if (sep === -1) continue;
-    const invoiceId = key.slice(0, sep);
-    const opKeyValue = key.slice(sep + 2);
-    out.set(invoiceId, opKeyValue);
+    const invoiceId = rec.cle.slice(0, sep);
+    const date = rec.updatedAt || "";
+    if (out.has(invoiceId) && dates.get(invoiceId) >= date) continue;
+    out.set(invoiceId, rec.cle.slice(sep + 2));
+    dates.set(invoiceId, date);
   }
   return out;
+}
+
+// Synchronisation entre postes (voir lib/syncOrchestrator.js).
+function listAllOverridesForSync() {
+  return [...entrees.values()];
+}
+
+function remplacerTousLesOverrides(records) {
+  entrees = new Map();
+  for (const rec of records || []) if (rec && rec.id) entrees.set(rec.id, rec);
+  persistOverrides();
 }
 
 // --------------------------------------------------------------------------
@@ -438,11 +502,19 @@ function verifyPayment(companyId, invoiceId, opKeyValue, confirmer) {
   // calculee lors du scan (source::ligne), sans avoir besoin de l'objet
   // Operation original.
   const key = `${invoiceId}::${opKeyValue}`;
-  if (!overrides[companyId]) overrides[companyId] = {};
-  if (confirmer) overrides[companyId][key] = "confirmed";
-  else delete overrides[companyId][key];
+  if (confirmer) poserDecision(companyId, key, "confirmed");
+  else retirerDecision(companyId, key);
   persistOverrides();
   return true;
 }
 
-module.exports = { initPayments, releveDirFor, scanPayments, verifyPayment, importActivityFile, manualMatch };
+module.exports = {
+  initPayments,
+  releveDirFor,
+  scanPayments,
+  verifyPayment,
+  importActivityFile,
+  manualMatch,
+  listAllOverridesForSync,
+  remplacerTousLesOverrides,
+};

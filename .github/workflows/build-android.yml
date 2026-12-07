@@ -46,8 +46,6 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Installer le SDK Android
-        uses: android-actions/setup-android@v3
 
       - name: Installer les dependances (telephone)
         working-directory: mobile

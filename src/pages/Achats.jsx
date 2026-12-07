@@ -152,6 +152,107 @@ function ChampsDetailAchat({ valeurs, maj, companies, fournisseurs, onNouveauFou
   );
 }
 
+function formatDateHeure(iso) {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? ""
+    : d.toLocaleDateString("fr-FR") + " à " + d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+}
+
+// Etat des depots TEJ du mois choisi : deja depose ou non, fichier cree en
+// attente de depot (bouton pour le marquer comme depose), et annulation du
+// dernier marquage en cas d'erreur.
+function SuiviDepotTej({ suivi, confirmAnnuler, onMarquer, onDemanderAnnuler, onAnnuler, onGarder }) {
+  const historique = suivi?.historique || [];
+  const enAttente = suivi?.enAttente || null;
+  return (
+    <div className="tej-suivi">
+      {historique.length === 0 ? (
+        <p className="tej-suivi-ligne">
+          <span className="badge badge-probable">Pas encore déposé</span> Aucun fichier de ce mois n&apos;a été
+          marqué comme déposé sur TEJ.
+        </p>
+      ) : (
+        <>
+          {historique.map((h) => (
+            <p key={h.deposeLe} className="tej-suivi-ligne">
+              <span className="badge badge-payee">Déposé</span> {h.acte === "1" ? "Rectificatif" : "Initial"} —{" "}
+              {h.nomFichier} ({h.nombre} certificat(s)) — marqué le {formatDateHeure(h.deposeLe)}
+            </p>
+          ))}
+          {confirmAnnuler ? (
+            <p className="tej-suivi-ligne">
+              Annuler le dernier marquage « déposé » (par ex. si TEJ a refusé le fichier) ?{" "}
+              <button type="button" className="btn link" onClick={onAnnuler}>
+                Oui, annuler
+              </button>
+              <button type="button" className="btn secondary" onClick={onGarder}>
+                Non
+              </button>
+            </p>
+          ) : (
+            <button type="button" className="btn link tej-suivi-annuler" onClick={onDemanderAnnuler}>
+              Annuler le dernier marquage « déposé »
+            </button>
+          )}
+        </>
+      )}
+      {enAttente && (
+        <p className="tej-suivi-ligne tej-suivi-attente">
+          Fichier {enAttente.nomFichier} créé le {formatDateHeure(enAttente.creeLe)}, pas encore marqué comme déposé.
+          Une fois déposé et accepté sur TEJ :{" "}
+          <button type="button" className="btn primary" onClick={onMarquer}>
+            Je l&apos;ai déposé sur TEJ
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function TableChangementsTej({ titre, lignes, avecAvant = false }) {
+  if (!lignes || lignes.length === 0) return null;
+  return (
+    <div>
+      <h3 className="tej-changements-titre">
+        {titre} ({lignes.length})
+      </h3>
+      <table className="invoices-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Fournisseur</th>
+            <th>Taux</th>
+            <th>TTC</th>
+            <th>Retenue</th>
+          </tr>
+        </thead>
+        <tbody>
+          {lignes.map((c) => (
+            <tr key={c.reference}>
+              <td>{new Date(c.date).toLocaleDateString("fr-FR")}</td>
+              <td>{c.fournisseur}</td>
+              <td>{formatTaux(c.taux)}</td>
+              <td>
+                {formatMontant(c.ttc)}
+                {avecAvant && c.avant && c.avant.ttc !== c.ttc ? (
+                  <span className="tej-avant"> (avant {formatMontant(c.avant.ttc)})</span>
+                ) : null}
+              </td>
+              <td style={{ fontWeight: 600 }}>
+                {formatMontant(c.montantRS)}
+                {avecAvant && c.avant && c.avant.montantRS !== c.montantRS ? (
+                  <span className="tej-avant"> (avant {formatMontant(c.avant.montantRS)})</span>
+                ) : null}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function Achats({ companies = [], activeCompany = null }) {
   const [achats, setAchats] = useState([]);
   const [fournisseurs, setFournisseurs] = useState([]);
@@ -299,7 +400,7 @@ export default function Achats({ companies = [], activeCompany = null }) {
   }
 
   async function chargerApercuTej(entrepriseId, mois) {
-    setTej((t) => ({ ...t, entrepriseId, mois, apercu: null, resultat: null, erreur: null }));
+    setTej((t) => ({ ...t, entrepriseId, mois, apercu: null, resultat: null, erreur: null, message: null, confirmAnnuler: false }));
     if (!entrepriseId || !/^\d{4}-\d{2}$/.test(mois)) return;
     try {
       const [annee, mm] = mois.split("-");
@@ -318,12 +419,49 @@ export default function Achats({ companies = [], activeCompany = null }) {
     chargerApercuTej(entrepriseId, mois);
   }
 
+  // Recharge l'apercu du mois affiche sans effacer le message/resultat en
+  // cours (apres creation du fichier, marquage "depose"...).
+  async function rafraichirApercuTej() {
+    if (!tej) return;
+    const [annee, mm] = tej.mois.split("-");
+    const apercu = await window.api.apercuTej({ entrepriseId: tej.entrepriseId, annee, mois: mm });
+    setTej((t) => (t ? { ...t, apercu } : t));
+  }
+
   async function handleExporterTej() {
     if (!tej) return;
     try {
       const [annee, mm] = tej.mois.split("-");
       const resultat = await window.api.exporterTej({ entrepriseId: tej.entrepriseId, annee, mois: mm });
-      setTej((t) => ({ ...t, resultat, erreur: null }));
+      setTej((t) => ({ ...t, resultat, erreur: null, message: null }));
+      await rafraichirApercuTej();
+    } catch (err) {
+      setTej((t) => ({ ...t, erreur: String(err?.message || err) }));
+    }
+  }
+
+  // L'utilisateur confirme avoir depose sur TEJ le dernier fichier cree pour
+  // ce mois : le prochain fichier de ce mois sera une declaration
+  // rectificative ne contenant que les differences.
+  async function handleMarquerDepose() {
+    if (!tej) return;
+    try {
+      const [annee, mm] = tej.mois.split("-");
+      await window.api.marquerDeposeTej({ entrepriseId: tej.entrepriseId, annee, mois: mm });
+      setTej((t) => ({ ...t, resultat: null, erreur: null, message: "Mois marqué comme déposé sur TEJ." }));
+      await rafraichirApercuTej();
+    } catch (err) {
+      setTej((t) => ({ ...t, erreur: String(err?.message || err) }));
+    }
+  }
+
+  async function handleAnnulerDernierDepot() {
+    if (!tej) return;
+    try {
+      const [annee, mm] = tej.mois.split("-");
+      await window.api.annulerDernierDepotTej({ entrepriseId: tej.entrepriseId, annee, mois: mm });
+      setTej((t) => ({ ...t, confirmAnnuler: false, erreur: null, message: "Dernier marquage « déposé » annulé." }));
+      await rafraichirApercuTej();
     } catch (err) {
       setTej((t) => ({ ...t, erreur: String(err?.message || err) }));
     }
@@ -555,9 +693,18 @@ export default function Achats({ companies = [], activeCompany = null }) {
             </div>
 
             {tej.erreur && <p className="status error">{tej.erreur}</p>}
+            {tej.message && <p className="status ok">{tej.message}</p>}
             {!tej.apercu && !tej.erreur && <p className="field-hint">Préparation...</p>}
             {tej.apercu && (
               <>
+                <SuiviDepotTej
+                  suivi={tej.apercu.suivi}
+                  confirmAnnuler={tej.confirmAnnuler}
+                  onMarquer={handleMarquerDepose}
+                  onDemanderAnnuler={() => setTej((t) => ({ ...t, confirmAnnuler: true }))}
+                  onAnnuler={handleAnnulerDernierDepot}
+                  onGarder={() => setTej((t) => ({ ...t, confirmAnnuler: false }))}
+                />
                 {tej.apercu.avertissements.map((t) => (
                   <p key={t} className="tej-avertissement">
                     {t}
@@ -573,7 +720,17 @@ export default function Achats({ companies = [], activeCompany = null }) {
                     </ul>
                   </div>
                 )}
-                {tej.apercu.certificats.length > 0 && (
+                {tej.apercu.mode === "rectificatif" && (
+                  <>
+                    <p className="field-hint">
+                      Ce mois a déjà été déposé : le fichier rectificatif ne contient que les changements depuis.
+                    </p>
+                    <TableChangementsTej titre="Certificats à ajouter" lignes={tej.apercu.ajouts} />
+                    <TableChangementsTej titre="Certificats modifiés" lignes={tej.apercu.modifications} avecAvant />
+                    <TableChangementsTej titre="Certificats à annuler" lignes={tej.apercu.annulations} />
+                  </>
+                )}
+                {tej.apercu.mode === "initial" && tej.apercu.certificats.length > 0 && (
                   <table className="invoices-table">
                     <thead>
                       <tr>
@@ -599,8 +756,9 @@ export default function Achats({ companies = [], activeCompany = null }) {
                     </tbody>
                   </table>
                 )}
-                {tej.apercu.certificats.length > 0 && (
+                {tej.apercu.certificats.length > 0 && tej.apercu.mode !== "aucun-changement" && (
                   <p className="field-hint">
+                    {tej.apercu.mode === "initial" ? "" : "État du mois après ce fichier : "}
                     {tej.apercu.certificats.length} certificat(s) — total des retenues :{" "}
                     <b>{formatMontant(tej.apercu.totalRS)} DT</b>
                     {tej.apercu.nomFichier ? ` — fichier ${tej.apercu.nomFichier}` : ""}
@@ -611,7 +769,8 @@ export default function Achats({ companies = [], activeCompany = null }) {
 
             {tej.resultat && (
               <p className="status ok">
-                Fichier créé : {tej.resultat.nomFichier} ({tej.resultat.nombre} certificat(s)).{" "}
+                Fichier {tej.resultat.acte === "1" ? "rectificatif " : ""}créé : {tej.resultat.nomFichier} (
+                {tej.resultat.nombre} certificat(s)).{" "}
                 <button
                   type="button"
                   className="btn secondary"
@@ -624,7 +783,7 @@ export default function Achats({ companies = [], activeCompany = null }) {
 
             <div className="actions">
               <button type="button" className="btn primary" disabled={!tej.apercu?.pret} onClick={handleExporterTej}>
-                Créer le fichier XML
+                {tej.apercu?.mode === "rectificatif" ? "Créer le fichier rectificatif" : "Créer le fichier XML"}
               </button>
               <button type="button" className="btn secondary" onClick={() => setTej(null)}>
                 Fermer

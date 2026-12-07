@@ -9,7 +9,7 @@
     "start": "npm run build:renderer && electron .",
     "dist": "npm test && npm run build:renderer && electron-builder",
     "dist:publish": "npm test && npm run build:renderer && electron-builder --publish always",
-    "test": "node --test test/calculs-facture.test.js test/retenue-tej.test.js test/parite-ecran-pdf.test.js"
+    "test": "node --test test/calculs-facture.test.js test/retenue-tej.test.js test/tej-rectificatif.test.js test/parite-ecran-pdf.test.js test/sauvegarde.test.js"
   },
   "keywords": [],
   "author": "Hamma",

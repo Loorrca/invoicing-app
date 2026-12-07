@@ -36,6 +36,7 @@ const APP_DATA_FILES = [
   "stockMouvements.json",
   "achats.json",
   "fournisseurs.json",
+  "tejDepots.json",
   "payments-overrides.json",
   "activity-imports.json",
 ];
@@ -57,6 +58,7 @@ const SYNC_COLLECTION_FILES = new Set([
   "stockMouvements.json",
   "achats.json",
   "fournisseurs.json",
+  "tejDepots.json",
 ]);
 
 function initBackup(userDataDirArg, documentsDirArg) {
@@ -131,6 +133,40 @@ function exportBackup(destPath) {
   return { path: destPath, nbFichiersApp, nbFichiersDocuments };
 }
 
+// Ou ecrire une entree de l'archive lors d'une restauration (securise le
+// 7/12/2026). Une archive modifiee a la main ou fabriquee pourrait sinon
+// contenir des chemins du genre "documents/Facturation/../../x" ou un chemin
+// absolu, et ecrire n'importe ou sur le disque, ou deposer dans le dossier de
+// l'app un fichier qu'une sauvegarde ne contient jamais (cle de
+// synchronisation Drive, mot de passe de l'app...). Regles :
+//   - app-data/ : uniquement les fichiers connus de APP_DATA_FILES, a la
+//     racine du dossier de l'app ; tout autre nom est ignore ;
+//   - documents/Facturation/ : le chemin final doit rester DANS le dossier
+//     Facturation, sinon l'archive entiere est refusee ;
+//   - tout le reste (dont manifest.json) est ignore.
+// Renvoie { dest } (chemin absolu ou ecrire), { ignore: true } ou
+// { refus: "raison" }.
+function destinationRestauration(entryName, userDir, facDir) {
+  const nom = String(entryName || "").replace(/\\/g, "/");
+  if (!nom || nom.includes("\0") || nom.startsWith("/") || /^[a-zA-Z]:/.test(nom)) {
+    return { refus: `chemin absolu ou invalide (${nom})` };
+  }
+  if (nom.startsWith("app-data/")) {
+    const rel = nom.slice("app-data/".length);
+    if (!APP_DATA_FILES.includes(rel)) return { ignore: true };
+    return { dest: path.join(userDir, rel) };
+  }
+  if (nom.startsWith("documents/Facturation/")) {
+    const rel = nom.slice("documents/Facturation/".length);
+    if (!rel) return { ignore: true };
+    const base = path.resolve(facDir);
+    const dest = path.resolve(base, rel);
+    if (!dest.startsWith(base + path.sep)) return { refus: `chemin hors du dossier Facturation (${nom})` };
+    return { dest };
+  }
+  return { ignore: true };
+}
+
 /** Verifie qu'un fichier ZIP a bien la forme attendue avant d'ecraser quoi que ce soit. */
 function inspectBackup(zipPath) {
   let zip;
@@ -144,6 +180,15 @@ function inspectBackup(zipPath) {
   const hasAppData = entries.some((e) => e.startsWith("app-data/"));
   if (!hasManifest || !hasAppData) {
     return { valid: false, error: "ce fichier ne ressemble pas à une sauvegarde valide de l'application" };
+  }
+  // Aucune ecriture tant qu'une seule entree pose probleme (voir
+  // destinationRestauration) : l'archive est refusee en bloc.
+  for (const e of zip.getEntries()) {
+    if (e.isDirectory) continue;
+    const verdict = destinationRestauration(e.entryName, userDataDir || ".", facturationDir());
+    if (verdict.refus) {
+      return { valid: false, error: `sauvegarde refusée : ${verdict.refus}` };
+    }
   }
   return { valid: true, entries: entries.length };
 }
@@ -217,22 +262,19 @@ function importBackup(zipPath) {
 
   for (const entry of zip.getEntries()) {
     if (entry.isDirectory) continue;
+    const { dest, refus } = destinationRestauration(entry.entryName, userDataDir, facturationDir());
+    if (refus) throw new Error(`sauvegarde refusée : ${refus}`); // deja exclu par inspectBackup
+    if (!dest) continue;
 
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (entry.entryName.startsWith("app-data/")) {
-      const rel = entry.entryName.slice("app-data/".length);
-      if (!rel) continue;
-      const dest = path.join(userDataDir, rel);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      const rel = path.basename(dest);
       const contenu = SYNC_COLLECTION_FILES.has(rel)
         ? reestampiller(entry.getData(), rel, maintenant)
         : entry.getData();
       fs.writeFileSync(dest, contenu);
       nbFichiersApp++;
-    } else if (entry.entryName.startsWith("documents/Facturation/")) {
-      const rel = entry.entryName.slice("documents/Facturation/".length);
-      if (!rel) continue;
-      const dest = path.join(facturationDir(), rel);
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
+    } else {
       fs.writeFileSync(dest, entry.getData());
       nbFichiersDocuments++;
     }
@@ -241,4 +283,12 @@ function importBackup(zipPath) {
   return { safetyDir, nbFichiersApp, nbFichiersDocuments };
 }
 
-module.exports = { initBackup, exportBackup, importBackup, inspectBackup, getLastBackupInfo };
+module.exports = {
+  initBackup,
+  exportBackup,
+  importBackup,
+  inspectBackup,
+  getLastBackupInfo,
+  destinationRestauration,
+  APP_DATA_FILES,
+};

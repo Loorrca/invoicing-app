@@ -72,6 +72,8 @@ contextBridge.exposeInMainWorld("api", {
   apercuTej: (params) => ipcRenderer.invoke("tej:apercu", params),
   exporterTej: (params) => ipcRenderer.invoke("tej:exporter", params),
   afficherFichierTej: (chemin) => ipcRenderer.invoke("tej:afficherFichier", chemin),
+  marquerDeposeTej: (params) => ipcRenderer.invoke("tej:marquerDepose", params),
+  annulerDernierDepotTej: (params) => ipcRenderer.invoke("tej:annulerDernierDepot", params),
   exportBackup: () => ipcRenderer.invoke("backup:export"),
   importBackup: () => ipcRenderer.invoke("backup:import"),
   getLastBackupInfo: () => ipcRenderer.invoke("backup:getLastInfo"),

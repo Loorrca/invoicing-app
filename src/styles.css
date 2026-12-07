@@ -715,6 +715,19 @@ tr.row-muted td { color: var(--muted); }
 }
 .tej-erreurs p { margin: 0 0 4px; font-weight: 600; }
 .tej-erreurs ul { margin: 0; padding-left: 18px; }
+.tej-suivi {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--navy-soft);
+}
+.tej-suivi-ligne { margin: 0; font-size: 13px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tej-suivi-attente { padding-top: 6px; border-top: 1px solid var(--border); }
+.tej-suivi-annuler { align-self: flex-start; padding: 2px 0; font-size: 12.5px; }
+.tej-changements-titre { font-size: 13.5px; margin: 6px 0; color: var(--navy); }
+.tej-avant { color: var(--muted); font-weight: 400; font-size: 12px; }
 
 .productions-filter {
   max-width: 220px;

@@ -1,9 +1,9 @@
 "use strict";
 
 // Orchestrateur de synchronisation entre postes : un cycle complet consiste,
-// pour chacune des 9 collections (entreprises, clients, articles, factures,
+// pour chacune des collections (entreprises, clients, articles, factures,
 // bons de livraison, articles suivis en stock, mouvements de stock, achats
-// de matieres premieres, fournisseurs), a
+// de matieres premieres, fournisseurs, depots TEJ), a
 // telecharger la version sur Drive (voir driveSync.js), la fusionner avec
 // la copie locale par id (voir syncMerge.js), puis a ecrire le resultat
 // fusionne localement ET a le renvoyer sur Drive — pour que Drive reflete
@@ -28,6 +28,7 @@ const bonsLivraisonModule = require("../bonsLivraison");
 const stockModule = require("../stock");
 const achatsModule = require("../achats");
 const fournisseursModule = require("./fournisseurs");
+const tejDepotsModule = require("./tejDepots");
 
 // Chaque collection : le nom du fichier sur Drive, comment lire la version
 // locale complete (tombstones inclus), et comment remplacer la version
@@ -87,6 +88,13 @@ const COLLECTIONS = [
     nom: "fournisseurs.json",
     listerLocal: () => fournisseursModule.listAllForSync(),
     remplacerLocal: (nouveaux) => fournisseursModule.remplacerTousLesFournisseurs(nouveaux),
+  },
+  {
+    // Suivi des declarations TEJ deposees (voir electron/lib/tejDepots.js) :
+    // un enregistrement par entreprise et par mois, id stable.
+    nom: "tejDepots.json",
+    listerLocal: () => tejDepotsModule.listAllForSync(),
+    remplacerLocal: (nouveaux) => tejDepotsModule.remplacerTousLesDepots(nouveaux),
   },
 ];
 
@@ -250,7 +258,20 @@ async function synchroniserAchats() {
   }
 }
 
+// Pousse tout de suite le suivi des depots TEJ (voir tej:marquerDepose),
+// meme principe "best-effort" que synchroniserAchats.
+async function synchroniserTejDepots() {
+  if (!estConfigure()) return;
+  const def = COLLECTIONS.find((c) => c.nom === "tejDepots.json");
+  try {
+    await synchroniserCollection(def);
+  } catch (err) {
+    console.error("Sync Drive (depots TEJ) : echec, on continue avec les donnees locales :", err.message || err);
+  }
+}
+
 module.exports = {
+  synchroniserTejDepots,
   initSyncOrchestrator,
   executerCycleDeSync,
   synchroniserFacturesAvantNumerotation,

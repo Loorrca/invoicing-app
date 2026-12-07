@@ -58,6 +58,7 @@ const {
   deleteFournisseur,
   getFournisseurParId,
 } = require("./lib/fournisseurs");
+const tejDepots = require("./lib/tejDepots");
 const { preparerDeclarationTej } = require("./lib/tejXml");
 const { initPayments, releveDirFor, scanPayments, verifyPayment, importActivityFile, manualMatch } = require("./payments");
 const { initBackup, exportBackup, importBackup, getLastBackupInfo } = require("./backup");
@@ -69,6 +70,7 @@ const {
   synchroniserFacturesAvantNumerotation,
   synchroniserBonsLivraisonAvantNumerotation,
   synchroniserAchats,
+  synchroniserTejDepots,
 } = require("./lib/syncOrchestrator");
 
 // Optionnel : si le module n'est pas installe (npm install manquant), on se
@@ -386,6 +388,7 @@ app.whenReady().then(() => {
   initStock(app.getPath("userData"));
   initAchats(app.getPath("userData"));
   initFournisseurs(app.getPath("userData"));
+  tejDepots.initTejDepots(app.getPath("userData"));
   initSyncOrchestrator(app.getPath("userData"));
   initPayments(app.getPath("userData"), dossierFacturationBase());
   initBackup(app.getPath("userData"), dossierFacturationBase());
@@ -563,24 +566,45 @@ function preparerTej({ entrepriseId, annee, mois }) {
   if (!/^\d{4}$/.test(String(annee)) || !/^(0[1-9]|1[0-2])$/.test(String(mois))) {
     throw new Error("Mois invalide");
   }
+  // Ce qui a deja ete depose sur TEJ pour ce mois (voir lib/tejDepots.js) :
+  // s'il y en a, le fichier suivant sera une declaration rectificative.
+  const depot = tejDepots.getDepot(company.id, String(annee), String(mois));
   return {
     company,
+    depot,
     declaration: preparerDeclarationTej({
       company,
       achats: listAchats(),
       getFournisseur: getFournisseurParId,
       annee: String(annee),
       mois: String(mois),
+      deposes: depot?.certificats || null,
     }),
+  };
+}
+
+// Resume du suivi des depots d'un mois, pour l'ecran.
+function resumeDepot(depot) {
+  if (!depot) return { historique: [], enAttente: null };
+  return {
+    historique: (depot.depots || []).map(({ deposeLe, acte, nomFichier, nombre }) => ({ deposeLe, acte, nomFichier, nombre })),
+    enAttente: depot.enAttente
+      ? {
+          creeLe: depot.enAttente.creeLe,
+          acte: depot.enAttente.acte,
+          nomFichier: depot.enAttente.nomFichier,
+          nombre: Object.keys(depot.enAttente.certificats || {}).length,
+        }
+      : null,
   };
 }
 
 // Apercu avant creation du fichier : certificats retenus + problemes a
 // corriger (sans le contenu XML lui-meme, inutile a l'ecran).
 ipcMain.handle("tej:apercu", (_event, params) => {
-  const { declaration } = preparerTej(params || {});
-  const { xml, ...apercu } = declaration;
-  return { ...apercu, pret: !!xml };
+  const { depot, declaration } = preparerTej(params || {});
+  const { xml, etat, ...apercu } = declaration;
+  return { ...apercu, pret: !!xml, suivi: resumeDepot(depot) };
 });
 
 ipcMain.handle("tej:exporter", (_event, params) => {
@@ -590,7 +614,32 @@ ipcMain.handle("tej:exporter", (_event, params) => {
   }
   const chemin = path.join(tejDirFor(company), declaration.nomFichier);
   fs.writeFileSync(chemin, declaration.xml, "utf-8");
-  return { chemin, nomFichier: declaration.nomFichier, nombre: declaration.certificats.length };
+  // Retenu "en attente" jusqu'a ce que l'utilisateur confirme l'avoir depose
+  // sur TEJ (tej:marquerDepose) : c'est alors l'etat de reference du mois.
+  tejDepots.enregistrerFichierCree(company.id, String(params.annee), String(params.mois), {
+    acte: declaration.acte,
+    nomFichier: declaration.nomFichier,
+    certificats: declaration.etat,
+  });
+  return {
+    chemin,
+    nomFichier: declaration.nomFichier,
+    acte: declaration.acte,
+    nombre:
+      declaration.mode === "rectificatif"
+        ? declaration.ajouts.length + declaration.modifications.length + declaration.annulations.length
+        : declaration.certificats.length,
+  };
+});
+
+ipcMain.handle("tej:marquerDepose", async (_event, { entrepriseId, annee, mois }) => {
+  tejDepots.marquerDepose(entrepriseId, String(annee), String(mois));
+  await synchroniserTejDepots();
+});
+
+ipcMain.handle("tej:annulerDernierDepot", async (_event, { entrepriseId, annee, mois }) => {
+  tejDepots.annulerDernierDepot(entrepriseId, String(annee), String(mois));
+  await synchroniserTejDepots();
 });
 
 ipcMain.handle("tej:afficherFichier", (_event, chemin) => {

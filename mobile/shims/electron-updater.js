@@ -54,15 +54,17 @@ class MiseAJour {
       this._page = release.html_url;
       this._emettre("update-available", info);
       if (!Capacitor.isNativePlatform()) throw new Error("Installation possible uniquement sur le telephone.");
-      const chemin = "mise-a-jour/facturation.apk";
-      await Filesystem.deleteFile({ directory: Directory.Cache, path: chemin }).catch(() => {});
+      // A la racine du dossier prive de l'application (le meme que les PDF,
+      // que les autres applications savent deja ouvrir) : le telechargement
+      // natif ne cree pas les sous-dossiers manquants.
+      const chemin = "facturation-mise-a-jour.apk";
+      await Filesystem.deleteFile({ directory: Directory.Data, path: chemin }).catch(() => {});
       const resultat = await Filesystem.downloadFile({
         url: apk.browser_download_url,
-        directory: Directory.Cache,
+        directory: Directory.Data,
         path: chemin,
-        recursive: true,
       });
-      this._apk = resultat.path || (await Filesystem.getUri({ directory: Directory.Cache, path: chemin })).uri;
+      this._apk = resultat.path || (await Filesystem.getUri({ directory: Directory.Data, path: chemin })).uri;
       this._emettre("update-downloaded", info);
       return { updateInfo: info };
     } catch (err) {

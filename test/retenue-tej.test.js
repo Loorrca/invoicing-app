@@ -170,7 +170,7 @@ test("declaration TEJ : structure et ordre des balises du cahier des charges", (
   assert.ok(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<DeclarationsRS VersionSchema="1.0">'));
   const ordre = (balises) => new RegExp(balises.map((b) => `<${b}[ >]`).join("[\\s\\S]*?"));
   assert.match(xml, ordre(["Declarant", "TypeIdentifiant", "Identifiant", "CategorieContribuable", "ReferenceDeclaration", "ActeDepot", "AnneeDepot", "MoisDepot", "AjouterCertificats"]));
-  assert.match(xml, ordre(["Certificat", "Beneficiaire", "IdTaxpayer", "MatriculeFiscal", "Resident", "NometprenonOuRaisonsociale", "Adresse", "InfoContact", "AdresseMail", "NumTel", "DatePayement", "Ref_certif_chez_declarant", "ListeOperations", "Operation", "AnneeFacturation", "CNPC", "P_Charge", "MontantHT", "TauxRS", "TauxTVA", "MontantTVA", "MontantTTC", "MontantRS", "MontantNetServi", "TotalPayement", "TotalMontantHT", "TotalMontantTVA", "TotalMontantTTC", "TotalMontantRS", "TotalMontantNetServi"]));
+  assert.match(xml, ordre(["Certificat", "Beneficiaire", "IdTaxpayer", "MatriculeFiscal", "Resident", "NometprenonOuRaisonsociale", "Adresse", "InfosContact", "AdresseMail", "NumTel", "DatePayement", "Ref_certif_chez_declarant", "ListeOperations", "Operation", "AnneeFacturation", "CNPC", "P_Charge", "MontantHT", "TauxRS", "TauxTVA", "MontantTVA", "MontantTTC", "MontantRS", "MontantNetServi", "TotalPayement", "TotalMontantHT", "TotalMontantTVA", "TotalMontantTTC", "TotalMontantRS", "TotalMontantNetServi"]));
   assert.deepEqual(valeurs(xml, "DatePayement"), ["05/11/2026", "20/11/2026"]);
   assert.deepEqual(valeurs(xml, "Identifiant"), ["1086786Z", "1234567A", "1234567A"]);
   assert.match(xml, /<Operation IdTypeOperation="RS7_000002">/);

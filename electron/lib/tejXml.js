@@ -21,10 +21,10 @@
 //     AjouterCertificats / ModifierCertificats / AnnulerCertificats) ;
 //   - caracteres interdits par la plateforme : accents, & ; * -- /* &# et
 //     les sequences 'OR / 'AND, ainsi que les commentaires XML.
-// Le cahier des charges se contredit sur un nom de balise (InfoContact dans
-// le schema, InfosContact dans ses exemples) : on suit le schema
-// (InfoContact). Si TEJ refuse le fichier sur ce point, c'est la seule
-// balise a renommer (voir construireBeneficiaire).
+// Balise de contact du beneficiaire : "InfosContact" (avec un s). Le cahier
+// des charges ecrit "InfoContact" dans son schema et "InfosContact" dans ses
+// exemples ; TEJ a refuse "InfoContact" lors du premier depot reel
+// (8/12/2026 : "One of '{Activite, InfosContact}' is expected").
 
 const { montantsAchat, retenueAchat } = require("./retenueAchats");
 
@@ -151,10 +151,10 @@ function construireBeneficiaire(f, i) {
     balise("Resident", "1", i1),
     balise("NometprenonOuRaisonsociale", nettoyerTexte(f.nom), i1),
     balise("Adresse", nettoyerTexte(f.adresse), i1),
-    `${i1}<InfoContact>`,
+    `${i1}<InfosContact>`,
     balise("AdresseMail", String(f.email).trim(), i2),
     balise("NumTel", nettoyerTexte(f.telephone), i2),
-    `${i1}</InfoContact>`,
+    `${i1}</InfosContact>`,
     `${i}</Beneficiaire>`,
   ].join("\n");
 }

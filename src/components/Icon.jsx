@@ -28,6 +28,13 @@ const ICONES = {
       <path d="M9 11h7M9 14.5h7M9 18h4" />
     </>
   ),
+  devis: (
+    <>
+      <path d="M9 4h6a1 1 0 0 1 1 1v1H8V5a1 1 0 0 1 1-1z" />
+      <path d="M16 5h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h2" />
+      <path d="M9 11h6M9 15h4" />
+    </>
+  ),
   livraison: (
     <>
       <path d="M2.5 6h11v10h-11z" />

@@ -143,7 +143,12 @@ function calculerTotaux(lignes, avecFodec, avecTimbre, timbre, prixImposesTtc, t
  *   `prixImposesTtc` : case "Prix TTC imposes (appel d'offres)" — voir le
  *   commentaire JSDoc de calculerTotaux ci-dessus pour le detail.
  */
-function renderInvoiceHtml(company = {}, invoice = {}) {
+// `options.document` : "facture" (par defaut) ou "devis" (onglet Devis,
+// 14/12/2026). Un devis reprend exactement la mise en page de la facture,
+// seuls changent le titre ("DEVIS"), le numero (facultatif : la ligne "N°"
+// disparait s'il est vide) et la phrase "Arrete le present devis...".
+function renderInvoiceHtml(company = {}, invoice = {}, options = {}) {
+  const estDevis = options.document === "devis";
   // Deux gabarits au choix par entreprise (voir le commentaire JSDoc
   // ci-dessus) : "lignes" reste le seul autre cas reconnu, toute autre
   // valeur (y compris absente) retombe sur "classic" par securite.
@@ -247,7 +252,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
 <html lang="fr">
 <head>
 <meta charset="utf-8" />
-<title>Facture ${escapeHtml(invoice.numero || "")}</title>
+<title>${estDevis ? "Devis" : "Facture"} ${escapeHtml(invoice.numero || "")}</title>
 <style>
   /* Marge basse de page reduite a 7mm sur le gabarit "classic" (TEXBANNER
      uniquement - demande du 3/12/2026) pour que le pied de page (bloc
@@ -599,8 +604,8 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
       </div>
     </div>
     <div class="invoice-meta">
-      <p class="title">FACTURE</p>
-      <p class="numero">N&deg; ${escapeHtml(invoice.numero || "")}</p>
+      <p class="title">${estDevis ? "DEVIS" : "FACTURE"}</p>
+      ${estDevis && !String(invoice.numero || "").trim() ? "" : `<p class="numero">N&deg; ${escapeHtml(invoice.numero || "")}</p>`}
       <p class="line">Tunis, le ${formatDate(invoice.date)}</p>
     </div>
   </div>
@@ -643,7 +648,7 @@ function renderInvoiceHtml(company = {}, invoice = {}) {
 
   <div class="bottom-block">
     <div class="lettres">
-      Arr&ecirc;t&eacute;e la pr&eacute;sente facture &agrave; la somme de : ${montantLettres}.
+      ${estDevis ? "Arr&ecirc;t&eacute; le pr&eacute;sent devis" : "Arr&ecirc;t&eacute;e la pr&eacute;sente facture"} &agrave; la somme de : ${montantLettres}.
     </div>
 
     <div class="signature-row">

@@ -39,6 +39,7 @@ const APP_DATA_FILES = [
   "tejDepots.json",
   "payments-overrides.json",
   "activity-imports.json",
+  "devis.json", // onglet Devis, ajoute le 14/12/2026
 ];
 
 const MANIFEST_VERSION = 1;
@@ -60,6 +61,7 @@ const SYNC_COLLECTION_FILES = new Set([
   "achats.json",
   "fournisseurs.json",
   "tejDepots.json",
+  "devis.json",
   // Verifications et associations de paiements : synchronisees depuis le
   // 7/12/2026 (voir payments.js, enregistrements dates).
   "payments-overrides.json",

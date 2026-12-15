@@ -98,7 +98,45 @@ function fmt(n) {
   return n.toLocaleString("fr-FR", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 }
 
+// Le meme ecran sert aux factures et aux devis (onglet Devis, 14/12/2026) :
+// un devis est une facture sans bon de commande ni bon de livraison, sans
+// lien avec rien d'autre, et dont le numero est facultatif. Seuls changent
+// les appels a l'application et les textes.
+const DOCUMENTS = {
+  facture: {
+    get: (id) => window.api.getInvoiceRecord(id),
+    nextLocal: () => window.api.getNextNumeroLocal(),
+    next: () => window.api.getNextNumero(),
+    generer: (doc) => window.api.generateInvoicePdf(doc),
+    maj: (id, doc) => window.api.updateAndSaveInvoice(id, doc),
+    titreNouveau: "Nouvelle facture",
+    titreModif: "Modifier la facture",
+    dossier: "Factures",
+    labelNumero: "Numero de facture",
+    placeholderNumero: "2026001",
+    numeroRequis: true,
+    echec: "Impossible d'enregistrer la facture.",
+    misAJour: "Facture mise a jour",
+  },
+  devis: {
+    get: (id) => window.api.getDevisRecord(id),
+    nextLocal: () => window.api.getNextNumeroDevisLocal(),
+    next: () => window.api.getNextNumeroDevis(),
+    generer: (doc) => window.api.generateDevisPdf(doc),
+    maj: (id, doc) => window.api.updateAndSaveDevis(id, doc),
+    titreNouveau: "Nouveau devis",
+    titreModif: "Modifier le devis",
+    dossier: "Devis",
+    labelNumero: "Numero de devis (optionnel)",
+    placeholderNumero: "Sans numero",
+    numeroRequis: false,
+    echec: "Impossible d'enregistrer le devis.",
+    misAJour: "Devis mis a jour",
+  },
+};
+
 export default function NewInvoice({
+  typeDocument = "facture",
   editingId,
   activeCompanyId,
   onSaved,
@@ -106,6 +144,8 @@ export default function NewInvoice({
   initialDraft,
   onDraftConsumed,
 }) {
+  const doc = DOCUMENTS[typeDocument] || DOCUMENTS.facture;
+  const estDevis = typeDocument === "devis";
   const [numero, setNumero] = useState("");
   const [date, setDate] = useState(todayIso());
   const [bonCommande, setBonCommande] = useState("");
@@ -170,7 +210,7 @@ export default function NewInvoice({
   useEffect(() => {
     if (editingId) {
       setLoadingRecord(true);
-      Promise.all([window.api.getInvoiceRecord(editingId), window.api.listClients()])
+      Promise.all([doc.get(editingId), window.api.listClients()])
         .then(([record, clientList]) => {
           if (!record || (activeCompanyId && record.companyId !== activeCompanyId)) {
             onCancelEdit?.();
@@ -228,7 +268,7 @@ export default function NewInvoice({
       // place. Consomme une seule fois (onDraftConsumed efface l'etat cote
       // App.jsx) : revisiter cet onglet ensuite repart sur une facture vierge
       // normale.
-      if (initialDraft) {
+      if (initialDraft && !estDevis) {
         const recorded = initialDraft.client;
         if (recorded && typeof recorded === "object" && recorded.id) {
           setClientId(recorded.id);
@@ -253,8 +293,8 @@ export default function NewInvoice({
       // emis une facture entretemps. Ne corrige que si l'utilisateur n'a
       // pas deja modifie le champ lui-meme pendant l'attente.
       let numeroLocalPropose = null;
-      window.api
-        .getNextNumeroLocal()
+      doc
+        .nextLocal()
         .then((suggested) => {
           if (suggested) {
             numeroLocalPropose = suggested;
@@ -263,8 +303,8 @@ export default function NewInvoice({
         })
         .catch(() => {})
         .finally(() => {
-          window.api
-            .getNextNumero()
+          doc
+            .next()
             .then((suggested) => {
               if (suggested) setNumero((actuel) => (actuel === numeroLocalPropose ? suggested : actuel));
             })
@@ -454,15 +494,18 @@ export default function NewInvoice({
             prixUnitaire: Number(l.prixUnitaire) || 0,
           })),
       };
-      const result = editingId
-        ? await window.api.updateAndSaveInvoice(editingId, invoice)
-        : await window.api.generateInvoicePdf(invoice);
+      if (estDevis) {
+        // Un devis n'a ni bon de commande ni bon de livraison.
+        delete invoice.bonCommande;
+        delete invoice.bonLivraison;
+      }
+      const result = editingId ? await doc.maj(editingId, invoice) : await doc.generer(invoice);
       if (result.canceled) {
-        setStatus({ kind: "error", text: result.error || "Impossible d'enregistrer la facture." });
+        setStatus({ kind: "error", text: result.error || doc.echec });
       } else {
         setStatus({
           kind: "ok",
-          text: editingId ? `Facture mise a jour : ${result.filePath}` : `PDF enregistre : ${result.filePath}`,
+          text: editingId ? `${doc.misAJour} : ${result.filePath}` : `PDF enregistre : ${result.filePath}`,
         });
         if (!editingId) {
           // Facture issue d'un ou plusieurs bons de livraison (voir plus
@@ -472,7 +515,7 @@ export default function NewInvoice({
           // BonsLivraison.jsx). Best-effort : un echec ici n'empeche pas la
           // facture elle-meme, deja enregistree avec succes, de rester
           // valide.
-          if (bonsLivraisonSourceIds.length) {
+          if (!estDevis && bonsLivraisonSourceIds.length) {
             window.api
               .marquerBonsLivraisonFactures(bonsLivraisonSourceIds, result.id, invoice.numero)
               .catch(() => {});
@@ -485,7 +528,7 @@ export default function NewInvoice({
           // silencieuse en arriere-plan une fois la synchro revenue.
           let numeroLocalPropose = null;
           try {
-            const suggestedLocal = await window.api.getNextNumeroLocal();
+            const suggestedLocal = await doc.nextLocal();
             if (suggestedLocal) {
               numeroLocalPropose = suggestedLocal;
               setNumero(suggestedLocal);
@@ -493,8 +536,8 @@ export default function NewInvoice({
           } catch {
             // Au pire, l'utilisateur garde l'ancien numero et le corrige a la main.
           }
-          window.api
-            .getNextNumero()
+          doc
+            .next()
             .then((suggested) => {
               if (suggested) setNumero((actuel) => (actuel === numeroLocalPropose ? suggested : actuel));
             })
@@ -515,11 +558,11 @@ export default function NewInvoice({
     <div className="page page-wide">
       <div className="page-header-row">
         <div>
-          <h1>{editingId ? "Modifier la facture" : "Nouvelle facture"}</h1>
+          <h1>{editingId ? doc.titreModif : doc.titreNouveau}</h1>
           <p className="subtitle">
             {editingId
               ? "Modifiez les informations puis enregistrez : le PDF existant sera remplace."
-              : "Remplir les informations puis generer le PDF. Il est enregistre automatiquement dans le dossier Factures."}
+              : `Remplir les informations puis generer le PDF. Il est enregistre automatiquement dans le dossier ${doc.dossier}.`}
           </p>
         </div>
         <button type="button" className="btn secondary" onClick={() => setShowCalc(true)}>
@@ -530,8 +573,14 @@ export default function NewInvoice({
       <form className="form" onSubmit={handleGenerate}>
         <div className="grid-2">
           <label>
-            Numero de facture
-            <input type="text" value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="2026001" required />
+            {doc.labelNumero}
+            <input
+              type="text"
+              value={numero}
+              onChange={(e) => setNumero(e.target.value)}
+              placeholder={doc.placeholderNumero}
+              required={doc.numeroRequis}
+            />
           </label>
           <label>
             Date
@@ -574,10 +623,12 @@ export default function NewInvoice({
             />
             Prix TTC imposes
           </label>
-          <label>
-            Bon de commande N&deg; (optionnel)
-            <input type="text" value={bonCommande} onChange={(e) => setBonCommande(e.target.value)} />
-          </label>
+          {!estDevis && (
+            <label>
+              Bon de commande N&deg; (optionnel)
+              <input type="text" value={bonCommande} onChange={(e) => setBonCommande(e.target.value)} />
+            </label>
+          )}
           <div className="timbre-field">
             <label className="checkbox-row">
               <input type="checkbox" checked={avecTimbre} onChange={(e) => setAvecTimbre(e.target.checked)} />
@@ -597,6 +648,7 @@ export default function NewInvoice({
           </div>
         </div>
 
+        {!estDevis && (
         <div className="bl-block">
           <label className="bl-label">
             Bons de livraison N&deg; (optionnel &mdash; une facture peut &ecirc;tre livr&eacute;e en plusieurs fois)
@@ -624,6 +676,7 @@ export default function NewInvoice({
             + Ajouter un bon de livraison
           </button>
         </div>
+        )}
 
         <div className="page-header-row">
           <h2 className="section-title">Lignes</h2>

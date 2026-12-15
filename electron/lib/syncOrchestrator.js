@@ -2,7 +2,7 @@
 
 // Orchestrateur de synchronisation entre postes : un cycle complet consiste,
 // pour chacune des collections (entreprises, clients, articles, factures,
-// bons de livraison, articles suivis en stock, mouvements de stock, achats
+// bons de livraison, devis, articles suivis en stock, mouvements de stock, achats
 // de matieres premieres, fournisseurs, depots TEJ, operations bancaires
 // importees et verifications de paiements), a
 // telecharger la version sur Drive (voir driveSync.js), la fusionner avec
@@ -31,6 +31,7 @@ const achatsModule = require("../achats");
 const fournisseursModule = require("./fournisseurs");
 const tejDepotsModule = require("./tejDepots");
 const paymentsModule = require("../payments");
+const devisModule = require("../devis");
 const activityImportsModule = require("./activityImports");
 
 // Chaque collection : le nom du fichier sur Drive, comment lire la version
@@ -98,6 +99,14 @@ const COLLECTIONS = [
     nom: "tejDepots.json",
     listerLocal: () => tejDepotsModule.listAllForSync(),
     remplacerLocal: (nouveaux) => tejDepotsModule.remplacerTousLesDepots(nouveaux),
+  },
+  {
+    // Devis (onglet Devis, voir electron/devis.js). Ajoute le 14/12/2026 :
+    // le fichier devis.json doit etre cree une fois a la main sur Drive
+    // (contenu "[]"), le compte de service ne pouvant pas creer de fichier.
+    nom: "devis.json",
+    listerLocal: () => devisModule.listAllForSync(),
+    remplacerLocal: (nouveaux) => devisModule.remplacerTousLesDevis(nouveaux),
   },
   {
     // Operations bancaires importees depuis BIATNET (voir
@@ -259,6 +268,17 @@ async function synchroniserBonsLivraisonAvantNumerotation() {
   }
 }
 
+// Meme principe, pour la numerotation des devis.
+async function synchroniserDevisAvantNumerotation() {
+  if (!estConfigure()) return;
+  const def = COLLECTIONS.find((c) => c.nom === "devis.json");
+  try {
+    await synchroniserCollection(def);
+  } catch (err) {
+    console.error("Sync Drive (avant numerotation, devis) : echec, on continue avec les donnees locales :", err.message || err);
+  }
+}
+
 // Synchronise uniquement achats.json, utilise juste apres l'enregistrement
 // d'un nouvel achat (voir achats:enregistrer dans main.js) : on pousse tout
 // de suite sur Drive plutot que d'attendre le prochain cycle periodique (5
@@ -312,6 +332,7 @@ async function envoyerPaiements() {
 }
 
 module.exports = {
+  synchroniserDevisAvantNumerotation,
   synchroniserPaiements,
   synchroniserTejDepots,
   initSyncOrchestrator,

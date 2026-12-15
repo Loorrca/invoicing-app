@@ -21,7 +21,8 @@ const EMPTY_FILTERS = { du: "", au: "", montantMin: "", montantMax: "" };
 // remonte au retour — un ref interne au composant ne survivrait pas a ce
 // cycle, une variable de module si, puisque le module reste charge pendant
 // toute la duree de vie de l'appli.
-let dernierScrollTop = 0;
+// (Une memoire par type de liste : factures et devis, voir DOCUMENTS.)
+const MEMOIRES = { facture: { scroll: 0, annees: null }, devis: { scroll: 0, annees: null } };
 
 // Annees "ouvertes" (voir plus bas), gardees EN DEHORS du composant pour la
 // meme raison que dernierScrollTop ci-dessus : sans ca, "Modifier" -> Save
@@ -32,9 +33,43 @@ let dernierScrollTop = 0;
 // null = "jamais initialise de toute la session" (vraiment le tout premier
 // chargement), distinct d'un Set() vide (l'utilisateur a referme toutes les
 // annees a la main).
-let expandedYearsMemoire = null;
 
-export default function InvoicesList({ onEdit, onNew }) {
+// La meme liste sert aux factures et aux devis (onglet Devis, 14/12/2026) :
+// seuls changent les appels a l'application et les textes.
+const DOCUMENTS = {
+  facture: {
+    lister: () => window.api.listInvoices(),
+    ouvrir: (id) => window.api.openInvoicePdf(id),
+    imprimer: (id) => window.api.printInvoice(id),
+    supprimer: (id) => window.api.deleteInvoiceRecord(id),
+    titre: "Factures",
+    sousTitre: "Historique des factures generees pour l'entreprise active.",
+    unite: "facture",
+    aucunFiltre: "Aucune facture ne correspond a cette recherche/ces filtres.",
+    aucun: "Aucune facture pour le moment.",
+    echecImpression: "Impossible d'imprimer la facture.",
+    imprime: "Facture envoyee a l'imprimante.",
+    labelSupprimer: "Supprimer cette facture",
+  },
+  devis: {
+    lister: () => window.api.listDevis(),
+    ouvrir: (id) => window.api.openDevisPdf(id),
+    imprimer: (id) => window.api.printDevis(id),
+    supprimer: (id) => window.api.deleteDevisRecord(id),
+    titre: "Devis",
+    sousTitre: "Historique des devis generes pour l'entreprise active.",
+    unite: "devis",
+    aucunFiltre: "Aucun devis ne correspond a cette recherche/ces filtres.",
+    aucun: "Aucun devis pour le moment.",
+    echecImpression: "Impossible d'imprimer le devis.",
+    imprime: "Devis envoye a l'imprimante.",
+    labelSupprimer: "Supprimer ce devis",
+  },
+};
+
+export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }) {
+  const doc = DOCUMENTS[typeDocument] || DOCUMENTS.facture;
+  const memoire = MEMOIRES[typeDocument] || MEMOIRES.facture;
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
@@ -50,7 +85,7 @@ export default function InvoicesList({ onEdit, onNew }) {
   // janvier) — ni un refresh ulterieur (apres suppression, etc.) ni un
   // remontage du composant (retour depuis "Modifier") ne doivent
   // reinitialiser ce que l'utilisateur a deja ouvert/ferme a la main.
-  const [expandedYears, setExpandedYears] = useState(() => expandedYearsMemoire || new Set());
+  const [expandedYears, setExpandedYears] = useState(() => memoire.annees || new Set());
   // Vrai seulement avant le tout premier chargement : un refresh() declenche
   // ensuite par une action (suppression...) ne doit pas remplacer toute la
   // liste par "Chargement..." le temps de recharger, sinon le panneau
@@ -60,13 +95,13 @@ export default function InvoicesList({ onEdit, onNew }) {
 
   async function refresh() {
     if (premierAffichageRef.current) setLoading(true);
-    const list = await window.api.listInvoices();
+    const list = await doc.lister();
     setInvoices(list);
-    if (expandedYearsMemoire === null) {
+    if (memoire.annees === null) {
       const annees = list.map((f) => (f.date || "").slice(0, 4)).filter((a) => /^\d{4}$/.test(a));
       const plusRecente = annees.length ? annees.sort().slice(-1)[0] : String(new Date().getFullYear());
-      expandedYearsMemoire = new Set([plusRecente]);
-      setExpandedYears(expandedYearsMemoire);
+      memoire.annees = new Set([plusRecente]);
+      setExpandedYears(memoire.annees);
     }
     setLoading(false);
     premierAffichageRef.current = false;
@@ -77,7 +112,7 @@ export default function InvoicesList({ onEdit, onNew }) {
       const next = new Set(prev);
       if (next.has(year)) next.delete(year);
       else next.add(year);
-      expandedYearsMemoire = next;
+      memoire.annees = next;
       return next;
     });
   }
@@ -93,7 +128,7 @@ export default function InvoicesList({ onEdit, onNew }) {
     const panneau = document.querySelector(".content");
     if (!panneau) return;
     function onScroll() {
-      dernierScrollTop = panneau.scrollTop;
+      memoire.scroll = panneau.scrollTop;
     }
     panneau.addEventListener("scroll", onScroll);
     return () => panneau.removeEventListener("scroll", onScroll);
@@ -105,7 +140,7 @@ export default function InvoicesList({ onEdit, onNew }) {
   useEffect(() => {
     if (loading) return;
     const panneau = document.querySelector(".content");
-    if (panneau) panneau.scrollTop = dernierScrollTop;
+    if (panneau) panneau.scrollTop = memoire.scroll;
   }, [loading]);
 
   function updateFilter(field, value) {
@@ -145,8 +180,13 @@ export default function InvoicesList({ onEdit, onNew }) {
       // chiffre plutot que lettre par lettre, pour que l'ancien format sans
       // annee (ex. "0081") et le format actuel ("2026003") restent chacun
       // dans le bon ordre.
-      .sort((a, b) => (b.numero || "").localeCompare(a.numero || "", "fr", { numeric: true }));
-  }, [invoices, query, filters]);
+      .sort((a, b) =>
+        typeDocument === "devis"
+          ? // devis : numero facultatif, on trie par date (puis creation)
+            (b.date || "").localeCompare(a.date || "") || (b.createdAt || "").localeCompare(a.createdAt || "")
+          : (b.numero || "").localeCompare(a.numero || "", "fr", { numeric: true })
+      );
+  }, [invoices, query, filters, typeDocument]);
 
   // Regroupe les factures (deja filtrees) par annee de la facture, du plus
   // recent au plus ancien, pour l'affichage en barres pliables/depliables —
@@ -176,7 +216,7 @@ export default function InvoicesList({ onEdit, onNew }) {
   async function handleOpenPdf(id) {
     setStatus(null);
     try {
-      const result = await window.api.openInvoicePdf(id);
+      const result = await doc.ouvrir(id);
       if (!result.opened) {
         setStatus({ kind: "error", text: result.error || "Impossible d'ouvrir le PDF." });
       }
@@ -193,15 +233,15 @@ export default function InvoicesList({ onEdit, onNew }) {
     setStatus(null);
     setPrintingId(id);
     try {
-      const result = await window.api.printInvoice(id);
+      const result = await doc.imprimer(id);
       if (!result.ok) {
         if (!result.canceled) {
-          setStatus({ kind: "error", text: result.error || "Impossible d'imprimer la facture." });
+          setStatus({ kind: "error", text: result.error || doc.echecImpression });
         }
       } else if (result.saved) {
         setStatus({ kind: "ok", text: `PDF enregistre (pas d'imprimante detectee) : ${result.filePath}` });
       } else if (result.printed) {
-        setStatus({ kind: "ok", text: "Facture envoyee a l'imprimante." });
+        setStatus({ kind: "ok", text: doc.imprime });
       }
     } catch (err) {
       setStatus({ kind: "error", text: String(err?.message || err) });
@@ -211,7 +251,7 @@ export default function InvoicesList({ onEdit, onNew }) {
   }
 
   async function handleDelete(id) {
-    await window.api.deleteInvoiceRecord(id);
+    await doc.supprimer(id);
     setConfirmDeleteId(null);
     await refresh();
   }
@@ -222,8 +262,8 @@ export default function InvoicesList({ onEdit, onNew }) {
     <div className="page page-xwide">
       <div className="page-header-row">
         <div>
-          <h1>Factures</h1>
-          <p className="subtitle">Historique des factures generees pour l'entreprise active.</p>
+          <h1>{doc.titre}</h1>
+          <p className="subtitle">{doc.sousTitre}</p>
         </div>
         <button type="button" className="btn primary" onClick={() => onNew?.()}>
           + Nouveau
@@ -292,8 +332,8 @@ export default function InvoicesList({ onEdit, onNew }) {
       {filtered.length === 0 ? (
         <p className="subtitle">
           {query || activeFilterCount > 0
-            ? "Aucune facture ne correspond a cette recherche/ces filtres."
-            : "Aucune facture pour le moment."}
+            ? doc.aucunFiltre
+            : doc.aucun}
         </p>
       ) : (
         groups.map((g) => {
@@ -309,7 +349,8 @@ export default function InvoicesList({ onEdit, onNew }) {
                 <span className={`invoices-year-arrow ${isOpen ? "open" : ""}`}>&#9656;</span>
                 <span className="invoices-year-label">{g.year}</span>
                 <span className="invoices-year-count">
-                  {g.rows.length} facture{g.rows.length > 1 ? "s" : ""}
+                  {g.rows.length} {doc.unite}
+                  {g.rows.length > 1 && doc.unite !== "devis" ? "s" : ""}
                 </span>
                 <span className="invoices-year-total">{fmt(g.totalTtc)} DT</span>
               </button>
@@ -366,7 +407,7 @@ export default function InvoicesList({ onEdit, onNew }) {
                                 type="button"
                                 className="btn icon"
                                 onClick={() => setConfirmDeleteId(f.id)}
-                                aria-label="Supprimer cette facture"
+                                aria-label={doc.labelSupprimer}
                               >
                                 &times;
                               </button>

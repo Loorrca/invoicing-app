@@ -19,6 +19,7 @@ const TABS = [
   { id: "dashboard", label: "Tableau de bord", icon: "dashboard" },
   { id: "clients", label: "Clients", icon: "clients" },
   { id: "invoices", label: "Factures", icon: "facture" },
+  { id: "devisListe", label: "Devis", icon: "devis" },
   { id: "bonsLivraison", label: "Bons de livraison", icon: "livraison" },
   { id: "stock", label: "Stock", icon: "stock" },
   { id: "achats", label: "Achats", icon: "achats" },
@@ -125,7 +126,7 @@ function SelecteurEntreprise({ companies, activeCompany, onChoisir, onAjouter })
 // on y accede desormais via le bouton "+ Nouveau" sur Factures/Bons de
 // livraison. On garde neanmoins l'onglet correspondant actif visuellement
 // pendant qu'on y est, pour que l'utilisateur reste repere dans la barre.
-const TAB_PARENT = { invoice: "invoices", bonLivraison: "bonsLivraison" };
+const TAB_PARENT = { invoice: "invoices", bonLivraison: "bonsLivraison", devis: "devisListe" };
 
 export default function App() {
   const [tab, setTab] = useState("dashboard");
@@ -133,6 +134,7 @@ export default function App() {
   const [activeCompany, setActiveCompanyState] = useState(null);
   const [editingInvoiceId, setEditingInvoiceId] = useState(null);
   const [editingBonLivraisonId, setEditingBonLivraisonId] = useState(null);
+  const [editingDevisId, setEditingDevisId] = useState(null);
   // Brouillon de facture propose depuis l'onglet Bons de livraison
   // ("Creer la facture", voir BonsLivraison.jsx) : client + lignes fusionnees
   // + ids des bons d'origine (pour les marquer factures une fois la facture
@@ -181,6 +183,7 @@ export default function App() {
   let iconeTitre = (TABS.find((t) => t.id === (TAB_PARENT[tab] || tab)) || TAB_PARAMETRES).icon;
   if (tab === "invoice") titre = editingInvoiceId ? "Modifier la facture" : "Nouvelle facture";
   if (tab === "bonLivraison") titre = editingBonLivraisonId ? "Modifier le bon de livraison" : "Nouveau bon de livraison";
+  if (tab === "devis") titre = editingDevisId ? "Modifier le devis" : "Nouveau devis";
 
   function boutonOnglet(t) {
     const actif = t.id === tab || TAB_PARENT[tab] === t.id;
@@ -263,6 +266,38 @@ export default function App() {
               setEditingInvoiceId(null);
               setInvoiceDraft(null);
               setTab("invoice");
+            }}
+          />
+        )}
+        {tab === "devisListe" && (
+          <InvoicesList
+            key={`devis-${activeCompany?.id}`}
+            typeDocument="devis"
+            onEdit={(id) => {
+              setEditingDevisId(id);
+              setTab("devis");
+            }}
+            onNew={() => {
+              setEditingDevisId(null);
+              setTab("devis");
+            }}
+          />
+        )}
+        {tab === "devis" && (
+          <NewInvoice
+            key={`devis-${activeCompany?.id}-${editingDevisId || "new"}`}
+            typeDocument="devis"
+            editingId={editingDevisId}
+            activeCompanyId={activeCompany?.id}
+            onCancelEdit={() => {
+              setEditingDevisId(null);
+              setTab("devisListe");
+            }}
+            onSaved={() => {
+              if (editingDevisId) {
+                setEditingDevisId(null);
+                setTab("devisListe");
+              }
             }}
           />
         )}

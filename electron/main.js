@@ -50,6 +50,7 @@ const {
   annulerMouvementsPourSource,
 } = require("./stock");
 const { initAchats, listAchats, addAchat, updateAchat, deleteAchat } = require("./achats");
+const devisStore = require("./devis");
 const {
   initFournisseurs,
   listFournisseurs,
@@ -72,6 +73,7 @@ const {
   synchroniserAchats,
   synchroniserTejDepots,
   synchroniserPaiements,
+  synchroniserDevisAvantNumerotation,
 } = require("./lib/syncOrchestrator");
 
 // Optionnel : si le module n'est pas installe (npm install manquant), on se
@@ -386,6 +388,7 @@ app.whenReady().then(() => {
   initClients(app.getPath("userData"));
   initInvoices(app.getPath("userData"));
   initBonsLivraison(app.getPath("userData"));
+  devisStore.initDevis(app.getPath("userData"));
   initStock(app.getPath("userData"));
   initAchats(app.getPath("userData"));
   initFournisseurs(app.getPath("userData"));
@@ -1421,6 +1424,193 @@ ipcMain.handle("bonLivraison:print", async (_event, id) => {
     });
     if (result.canceled || !result.filePath) return { ok: false, canceled: true };
 
+    let pdfBuffer = await printWindow.webContents.printToPDF({
+      printBackground: true,
+      pageSize: "A4",
+      margins: { marginType: "none" },
+    });
+    pdfBuffer = await ajouterNumerosDePage(pdfBuffer);
+    fs.writeFileSync(result.filePath, pdfBuffer);
+    return { ok: true, saved: true, filePath: result.filePath };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  } finally {
+    printWindow.destroy();
+  }
+});
+
+// --------------------------------------------------------------------------
+// IPC : devis (onglet Devis, ajoute le 14/12/2026, voir electron/devis.js) -
+// meme fonctionnement que les factures ci-dessus (PDF au gabarit de la
+// facture de l'entreprise, titre "DEVIS"), sans aucun lien avec les
+// factures, les bons de commande/livraison ni le stock. Numero facultatif.
+// --------------------------------------------------------------------------
+
+function devisDirFor(company) {
+  const dir = path.join(dossierFacturationBase(), "Facturation", "Devis", sanitizeForPath(company.company_name));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// Sans numero, le nom du fichier prend la date et un bout de l'identifiant
+// du devis (deux devis sans numero ne s'ecrasent jamais).
+function devisFilePath(company, devis, id) {
+  const numero = String(devis.numero || "").trim();
+  const nom = numero
+    ? `devis-${sanitizeForPath(numero)}.pdf`
+    : `devis-${sanitizeForPath(devis.date || "sans-date")}-${String(id).slice(0, 8)}.pdf`;
+  return path.join(devisDirFor(company), nom);
+}
+
+function champsDevis(devis, company) {
+  const totaux = calculerTotaux(
+    devis.lignes || [],
+    devis.avecFodec !== false,
+    !!devis.avecTimbre,
+    devis.timbre,
+    !!devis.prixImposesTtc,
+    tauxTvaFacture(devis)
+  );
+  return {
+    companyId: company.id,
+    numero: String(devis.numero || "").trim(),
+    date: devis.date,
+    client: devis.client,
+    avecFodec: devis.avecFodec,
+    avecTimbre: devis.avecTimbre,
+    timbre: devis.timbre,
+    prixImposesTtc: devis.prixImposesTtc,
+    tauxTva: tauxTvaFacture(devis),
+    lignes: devis.lignes,
+    totaux,
+    company,
+  };
+}
+
+function numeroDevisDejaPris(companyId, numero, saufId) {
+  if (!numero) return false; // plusieurs devis sans numero : autorise
+  return devisStore.listDevis(companyId).some((d) => d.id !== saufId && String(d.numero || "").trim() === numero);
+}
+
+ipcMain.handle("devis:list", () => devisStore.listDevis(getActiveCompany().id));
+
+ipcMain.handle("devis:get", (_event, id) => devisStore.getDevis(id));
+
+ipcMain.handle("devis:nextNumero", async () => {
+  await synchroniserDevisAvantNumerotation();
+  return devisStore.nextNumero(getActiveCompany().id);
+});
+
+ipcMain.handle("devis:nextNumeroLocal", () => devisStore.nextNumero(getActiveCompany().id));
+
+ipcMain.handle("devis:delete", (_event, id) => {
+  const record = devisStore.getDevis(id);
+  if (record?.filePath) {
+    try {
+      fs.unlinkSync(record.filePath);
+    } catch {
+      // fichier deja absent : on retire quand meme l'entree
+    }
+  }
+  devisStore.deleteDevis(id);
+  return true;
+});
+
+ipcMain.handle("devis:generatePdf", async (_event, devis) => {
+  const company = getActiveCompany();
+  const numero = String(devis.numero || "").trim();
+  if (numeroDevisDejaPris(company.id, numero, null)) {
+    return {
+      canceled: true,
+      error: `Le numero ${numero} existe deja pour un devis de cette entreprise. Modifiez ce devis depuis l'onglet Devis, ou choisissez un autre numero.`,
+    };
+  }
+  const record = devisStore.addDevis(champsDevis(devis, company));
+  const html = renderInvoiceHtml(company, devis, { document: "devis" });
+  const filePath = devisFilePath(company, devis, record.id);
+  try {
+    await writePdfToFile(html, filePath);
+  } catch (err) {
+    devisStore.deleteDevis(record.id);
+    throw err;
+  }
+  devisStore.updateDevis(record.id, { filePath });
+  return { canceled: false, filePath, id: record.id };
+});
+
+ipcMain.handle("devis:updateAndSave", async (_event, { id, devis }) => {
+  const existing = devisStore.getDevis(id);
+  if (!existing) return { canceled: true, error: "Devis introuvable" };
+  const company = getActiveCompany();
+  const numero = String(devis.numero || "").trim();
+  if (numeroDevisDejaPris(company.id, numero, id)) {
+    return { canceled: true, error: `Le numero ${numero} est deja utilise par un autre devis.` };
+  }
+  const html = renderInvoiceHtml(company, devis, { document: "devis" });
+  const newFilePath = devisFilePath(company, devis, id);
+  await writePdfToFile(html, newFilePath);
+  if (existing.filePath && existing.filePath !== newFilePath) {
+    try {
+      fs.unlinkSync(existing.filePath);
+    } catch {
+      // ancien fichier deja absent : rien a faire
+    }
+  }
+  const record = devisStore.updateDevis(id, { ...champsDevis(devis, company), filePath: newFilePath });
+  return { canceled: false, filePath: newFilePath, id: record.id };
+});
+
+ipcMain.handle("devis:openPdf", async (_event, id) => {
+  const record = devisStore.getDevis(id);
+  if (!record) return { opened: false, error: "Devis introuvable." };
+  let filePath = record.filePath;
+  if (!filePath || !fs.existsSync(filePath)) {
+    try {
+      const company = companySnapshotPourRegeneration(record);
+      const html = renderInvoiceHtml(company, record, { document: "devis" });
+      filePath = devisFilePath(company, record, record.id);
+      await writePdfToFile(html, filePath);
+      devisStore.updateDevis(id, { filePath });
+    } catch (err) {
+      return { opened: false, error: `Impossible de regenerer le PDF : ${err?.message || err}` };
+    }
+  }
+  const result = await shell.openPath(filePath);
+  if (result) return { opened: false, error: result };
+  return { opened: true };
+});
+
+// Impression : meme deroulement que invoice:print (boite d'impression si une
+// imprimante est detectee, sinon "Enregistrer sous" en PDF).
+ipcMain.handle("devis:print", async (_event, id) => {
+  const record = devisStore.getDevis(id);
+  if (!record) return { ok: false, error: "Devis introuvable." };
+  const company = companySnapshotPourRegeneration(record);
+  const html = renderInvoiceHtml(company, record, { document: "devis" });
+  const printWindow = new BrowserWindow({ show: false, width: LARGEUR_ZONE_IMPRIMABLE_PX, height: 1200 });
+  try {
+    await printWindow.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+    await remplirEspaceRestant(printWindow);
+    const printers = await printWindow.webContents.getPrintersAsync();
+    if (printers.length > 0) {
+      const { success, failureReason } = await printWindowAndWait(printWindow, {
+        silent: false,
+        printBackground: true,
+        pageSize: "A4",
+        margins: { marginType: "none" },
+      });
+      if (!success) {
+        if (failureReason === "cancelled" || failureReason === "canceled") return { ok: false, canceled: true };
+        return { ok: false, error: failureReason || "Echec de l'impression." };
+      }
+      return { ok: true, printed: true };
+    }
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: "Aucune imprimante detectee — enregistrer en PDF",
+      defaultPath: path.basename(devisFilePath(company, record, record.id)),
+      filters: [{ name: "PDF", extensions: ["pdf"] }],
+    });
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true };
     let pdfBuffer = await printWindow.webContents.printToPDF({
       printBackground: true,
       pageSize: "A4",

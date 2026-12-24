@@ -81,6 +81,12 @@ contextBridge.exposeInMainWorld("api", {
   apercuTej: (params) => ipcRenderer.invoke("tej:apercu", params),
   exporterTej: (params) => ipcRenderer.invoke("tej:exporter", params),
   afficherFichierTej: (chemin) => ipcRenderer.invoke("tej:afficherFichier", chemin),
+  // Export mensuel pour le comptable (voir electron/lib/exportComptable.js)
+  resumeComptable: () => ipcRenderer.invoke("comptable:resume"),
+  cocherComptable: (type, ids, aEnvoyer) => ipcRenderer.invoke("comptable:cocher", { type, ids, aEnvoyer }),
+  exporterComptable: () => ipcRenderer.invoke("comptable:exporter"),
+  annulerEnvoiComptable: (precedents) => ipcRenderer.invoke("comptable:annulerEnvoi", precedents),
+  afficherFichierComptable: (chemin) => ipcRenderer.invoke("comptable:afficherFichier", chemin),
   marquerDeposeTej: (params) => ipcRenderer.invoke("tej:marquerDepose", params),
   annulerDernierDepotTej: (params) => ipcRenderer.invoke("tej:annulerDernierDepot", params),
   exportBackup: () => ipcRenderer.invoke("backup:export"),

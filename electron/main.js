@@ -23,6 +23,7 @@ const {
   addInvoice,
   updateInvoice,
   deleteInvoice,
+  setComptable: setComptableFacture,
 } = require("./invoices");
 const { renderInvoiceHtml, calculerTotaux, tauxTvaFacture } = require("./lib/invoiceTemplate");
 const {
@@ -49,7 +50,16 @@ const {
   appliquerMouvementsPourLignes,
   annulerMouvementsPourSource,
 } = require("./stock");
-const { initAchats, listAchats, addAchat, updateAchat, deleteAchat } = require("./achats");
+const {
+  initAchats,
+  listAchats,
+  addAchat,
+  updateAchat,
+  deleteAchat,
+  setComptable: setComptableAchat,
+} = require("./achats");
+const exportComptable = require("./lib/exportComptable");
+const { montantsAchat, retenueAchat } = require("./lib/retenueAchats");
 const devisStore = require("./devis");
 const {
   initFournisseurs,
@@ -647,6 +657,190 @@ ipcMain.handle("tej:annulerDernierDepot", async (_event, { entrepriseId, annee, 
 });
 
 ipcMain.handle("tej:afficherFichier", (_event, chemin) => {
+  shell.showItemInFolder(chemin);
+});
+
+// --------------------------------------------------------------------------
+// IPC : export mensuel pour le comptable (demande du 22/12/2026, voir
+// electron/lib/exportComptable.js). L'utilisateur coche les factures de vente
+// (onglet Factures) et d'achat (onglet Achats) a envoyer ; les cases restent
+// cochees d'un onglet a l'autre et d'un poste a l'autre (champ `comptable`
+// des enregistrements, synchronise avec invoices.json / achats.json). Un seul
+// bouton cree l'archive ZIP pour l'entreprise active, puis note la date
+// d'envoi sur chaque document exporte.
+// --------------------------------------------------------------------------
+
+function comptableDirFor(company) {
+  const dir = path.join(dossierFacturationBase(), "Facturation", "Comptable", sanitizeForPath(company.company_name));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function facturesCocheesComptable(company) {
+  return listInvoices(company.id).filter((f) => f.comptable?.aEnvoyer);
+}
+
+function achatsCochesComptable() {
+  return listAchats().filter((a) => a.comptable?.aEnvoyer);
+}
+
+function resumeComptable() {
+  const company = getActiveCompany();
+  const achats = achatsCochesComptable();
+  return {
+    ventes: facturesCocheesComptable(company).length,
+    achats: achats.filter((a) => a.entrepriseId === company.id).length,
+    // Achats coches mais rattaches a une autre entreprise (ou a aucune) :
+    // ils ne partent pas avec cette entreprise.
+    achatsAutres: achats.filter((a) => a.entrepriseId !== company.id).length,
+  };
+}
+
+// Envoi Drive groupe : cocher plusieurs cases a la suite ne declenche qu'une
+// synchronisation, quelques secondes apres la derniere.
+let minuteurSyncComptable = null;
+const collectionsComptableAEnvoyer = new Set();
+function synchroniserComptablePlusTard(type) {
+  collectionsComptableAEnvoyer.add(type);
+  clearTimeout(minuteurSyncComptable);
+  minuteurSyncComptable = setTimeout(() => {
+    const types = [...collectionsComptableAEnvoyer];
+    collectionsComptableAEnvoyer.clear();
+    if (types.includes("vente")) synchroniserFacturesAvantNumerotation().catch(() => {});
+    if (types.includes("achat")) synchroniserAchats().catch(() => {});
+  }, 4000);
+}
+
+function setComptableDocument(type, id, patch) {
+  return type === "achat" ? setComptableAchat(id, patch) : setComptableFacture(id, patch);
+}
+
+ipcMain.handle("comptable:resume", () => resumeComptable());
+
+// { type: "vente" | "achat", ids: [...], aEnvoyer: bool }
+ipcMain.handle("comptable:cocher", (_event, { type, ids, aEnvoyer } = {}) => {
+  const genre = type === "achat" ? "achat" : "vente";
+  for (const id of Array.isArray(ids) ? ids : []) setComptableDocument(genre, id, { aEnvoyer: !!aEnvoyer });
+  synchroniserComptablePlusTard(genre);
+  return resumeComptable();
+});
+
+// PDF d'une facture enregistree, regenere s'il manque (meme logique que
+// invoice:openPdf).
+async function pdfFacturePourExport(record) {
+  if (record.filePath && fs.existsSync(record.filePath)) return record.filePath;
+  const company = companySnapshotPourRegeneration(record);
+  const filePath = invoiceFilePath(company, record.numero);
+  await writePdfToFile(renderInvoiceHtml(company, record), filePath);
+  updateInvoice(record.id, { filePath });
+  return filePath;
+}
+
+function cheminLibre(dossier, base, extension) {
+  let chemin = path.join(dossier, `${base}${extension}`);
+  for (let n = 2; fs.existsSync(chemin); n++) chemin = path.join(dossier, `${base} (${n})${extension}`);
+  return chemin;
+}
+
+ipcMain.handle("comptable:exporter", async () => {
+  const company = getActiveCompany();
+  const factures = facturesCocheesComptable(company);
+  const achats = achatsCochesComptable().filter((a) => a.entrepriseId === company.id);
+  if (factures.length === 0 && achats.length === 0) {
+    throw new Error("Aucune facture ni aucun achat coché pour cette entreprise.");
+  }
+  const avertissements = [];
+
+  const fichiersVentes = [];
+  const nomsPdf = new Map();
+  for (const f of factures) {
+    try {
+      const chemin = await pdfFacturePourExport(f);
+      const nom = path.basename(invoiceFilePath(company, f.numero));
+      nomsPdf.set(f.id, nom);
+      fichiersVentes.push({ nom, contenu: fs.readFileSync(chemin) });
+    } catch (err) {
+      avertissements.push(`PDF de la facture ${f.numero || "(sans numéro)"} introuvable : ${err?.message || err}`);
+    }
+  }
+
+  // Anciennes photos d'achats (saisis avant le 6/12/2026), stockees sur Drive.
+  const fichiersAchats = [];
+  const nomsPhotos = new Map();
+  for (const a of achats) {
+    if (!a.photoFileId) continue;
+    const nom = `photo-${sanitizeForPath(a.date || "")}-${sanitizeForPath(a.numeroFacture || a.id.slice(0, 8))}${path.extname(a.photoNom || "") || ".jpg"}`;
+    try {
+      fichiersAchats.push({ nom, contenu: await driveSync.telechargerFichierBinaire(a.photoFileId) });
+      nomsPhotos.set(a.id, nom);
+    } catch (err) {
+      avertissements.push(`Photo de l'achat du ${a.date} non téléchargée : ${err?.message || err}`);
+    }
+  }
+
+  const lignesVentes = exportComptable.lignesJournalVentes(factures, {
+    // Totaux enregistres avec la facture (ceux de la liste Factures ; pour les
+    // anciennes factures importees, ceux du document d'origine), recalcules
+    // seulement s'ils manquent.
+    totauxDe: (f) =>
+      Number.isFinite(Number(f.totaux?.ttc)) && f.totaux?.ttc !== null
+        ? f.totaux
+        : calculerTotaux(f.lignes || [], f.avecFodec !== false, !!f.avecTimbre, f.timbre, !!f.prixImposesTtc, tauxTvaFacture(f)),
+    tauxDe: (f) => tauxTvaFacture(f),
+    nomFichierDe: (f) => nomsPdf.get(f.id) || "",
+  });
+  const lignesAchats = exportComptable.lignesJournalAchats(achats, {
+    getFournisseur: getFournisseurParId,
+    montantsAchat,
+    retenueAchat,
+    nomPhotoDe: (a) => nomsPhotos.get(a.id) || "",
+  });
+  const contenu = exportComptable.construireZip({
+    AdmZip: require("adm-zip"),
+    XLSX: require("xlsx"),
+    lignesVentes,
+    lignesAchats,
+    fichiersVentes,
+    fichiersAchats,
+  });
+
+  const mois = exportComptable.moisReference([...factures, ...achats]);
+  const chemin = cheminLibre(comptableDirFor(company), `Comptable ${sanitizeForPath(company.company_name)} ${mois}`, ".zip");
+  fs.writeFileSync(chemin, contenu);
+
+  // Date d'envoi notee, cases decochees ; l'etat precedent est renvoye a
+  // l'ecran pour pouvoir annuler (comptable:annulerEnvoi).
+  const aujourdhui = new Date().toISOString().slice(0, 10);
+  const precedents = [];
+  for (const [type, liste] of [["vente", factures], ["achat", achats]]) {
+    for (const d of liste) {
+      precedents.push({ type, id: d.id, comptable: { aEnvoyer: true, envoyeLe: d.comptable?.envoyeLe || "" } });
+      setComptableDocument(type, d.id, { aEnvoyer: false, envoyeLe: aujourdhui });
+    }
+  }
+  if (factures.length) synchroniserComptablePlusTard("vente");
+  if (achats.length) synchroniserComptablePlusTard("achat");
+
+  return {
+    chemin,
+    nomFichier: path.basename(chemin),
+    ventes: factures.length,
+    achats: achats.length,
+    avertissements,
+    precedents,
+  };
+});
+
+ipcMain.handle("comptable:annulerEnvoi", (_event, precedents) => {
+  for (const p of Array.isArray(precedents) ? precedents : []) {
+    const type = p.type === "achat" ? "achat" : "vente";
+    setComptableDocument(type, p.id, { aEnvoyer: !!p.comptable?.aEnvoyer, envoyeLe: p.comptable?.envoyeLe || "" });
+    synchroniserComptablePlusTard(type);
+  }
+  return resumeComptable();
+});
+
+ipcMain.handle("comptable:afficherFichier", (_event, chemin) => {
   shell.showItemInFolder(chemin);
 });
 

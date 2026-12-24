@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { nomClient, codeClient } from "../utils/clientDisplay.js";
 import { correspondTranslitteration } from "../utils/translitteration.js";
+import RechercheClient, { cleClient } from "../components/RechercheClient.jsx";
 
 function formatDate(d) {
   if (!d) return "";
@@ -21,10 +22,15 @@ let expandedYearsMemoire = null;
 // un bon de livraison n'a pas de prix.
 const EMPTY_FILTERS = { du: "", au: "" };
 
+// Client choisi dans la recherche (voir RechercheClient.jsx), garde au
+// retour depuis "Modifier" comme les annees ouvertes.
+let clientFiltreMemoire = null;
+
 export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
   const [bons, setBons] = useState([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
+  const [clientFiltre, setClientFiltre] = useState(() => clientFiltreMemoire);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [showFilters, setShowFilters] = useState(false);
   const [status, setStatus] = useState(null);
@@ -58,6 +64,17 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
     });
   }
 
+  // Choisir un client ouvre les annees ou il a des bons.
+  function choisirClient(c) {
+    clientFiltreMemoire = c;
+    setClientFiltre(c);
+    if (!c) return;
+    const annees = bons
+      .filter((b) => cleClient(b.client) === c.cle)
+      .map((b) => (/^\d{4}$/.test((b.date || "").slice(0, 4)) ? b.date.slice(0, 4) : "Sans date"));
+    setExpandedYears((prev) => (expandedYearsMemoire = new Set([...prev, ...annees])));
+  }
+
   useEffect(() => {
     refresh();
   }, []);
@@ -82,6 +99,7 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
     const q = query.trim().toLowerCase();
     return bons
       .filter((b) => {
+        if (clientFiltre && cleClient(b.client) !== clientFiltre.cle) return false;
         if (
           q &&
           !(b.numero || "").toLowerCase().includes(q) &&
@@ -96,7 +114,7 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
         return true;
       })
       .sort((a, b) => (b.numero || "").localeCompare(a.numero || "", "fr", { numeric: true }));
-  }, [bons, query, filters]);
+  }, [bons, query, filters, clientFiltre]);
 
   const activeFilterCount = Object.values(filters).filter((v) => v !== "").length;
 
@@ -268,12 +286,13 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
       </div>
 
       <div className="invoices-search-row">
-        <input
-          type="text"
-          className="invoices-search"
-          placeholder="Rechercher par client, code client ou numero..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
+        <RechercheClient
+          documents={bons}
+          query={query}
+          onQuery={setQuery}
+          client={clientFiltre}
+          onClient={choisirClient}
+          unite="bon"
         />
         <button type="button" className="btn secondary" onClick={() => setShowFilters((v) => !v)}>
           Filtres{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
@@ -306,7 +325,7 @@ export default function BonsLivraison({ onEdit, onCreerFacture, onNew }) {
 
       {filtered.length === 0 ? (
         <p className="subtitle">
-          {query || activeFilterCount > 0
+          {query || clientFiltre || activeFilterCount > 0
             ? "Aucun bon de livraison ne correspond a cette recherche/ces filtres."
             : "Aucun bon de livraison pour le moment."}
         </p>

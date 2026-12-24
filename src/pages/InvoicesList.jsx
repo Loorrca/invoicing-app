@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { nomClient, codeClient } from "../utils/clientDisplay.js";
 import { correspondTranslitteration } from "../utils/translitteration.js";
+import ExportComptable, { formatDateCourte } from "../components/ExportComptable.jsx";
+import RechercheClient, { cleClient } from "../components/RechercheClient.jsx";
 
 function fmt(n) {
   return Number(n || 0).toLocaleString("fr-FR", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
@@ -13,6 +15,13 @@ function formatDate(d) {
   return date.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric" });
 }
 
+// "2026-11" -> "Novembre 2026"
+function formatMois(cle) {
+  const [annee, mois] = cle.split("-").map(Number);
+  const libelle = new Date(annee, mois - 1, 1).toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
+  return libelle.charAt(0).toUpperCase() + libelle.slice(1);
+}
+
 const EMPTY_FILTERS = { du: "", au: "", montantMin: "", montantMax: "" };
 
 // Position de defilement du panneau .content (voir App.jsx), gardee EN
@@ -22,7 +31,13 @@ const EMPTY_FILTERS = { du: "", au: "", montantMin: "", montantMax: "" };
 // cycle, une variable de module si, puisque le module reste charge pendant
 // toute la duree de vie de l'appli.
 // (Une memoire par type de liste : factures et devis, voir DOCUMENTS.)
-const MEMOIRES = { facture: { scroll: 0, annees: null }, devis: { scroll: 0, annees: null } };
+// (`mois` : mois ouverts a l'interieur des annees, cles "AAAA-MM".)
+// (`client` : client choisi dans la barre de recherche, garde au retour
+// depuis "Modifier".)
+const MEMOIRES = {
+  facture: { scroll: 0, annees: null, mois: null, client: null },
+  devis: { scroll: 0, annees: null, mois: null, client: null },
+};
 
 // Annees "ouvertes" (voir plus bas), gardees EN DEHORS du composant pour la
 // meme raison que dernierScrollTop ci-dessus : sans ca, "Modifier" -> Save
@@ -50,6 +65,8 @@ const DOCUMENTS = {
     echecImpression: "Impossible d'imprimer la facture.",
     imprime: "Facture envoyee a l'imprimante.",
     labelSupprimer: "Supprimer cette facture",
+    // Cases "a envoyer au comptable" (voir ExportComptable.jsx)
+    comptable: true,
   },
   devis: {
     lister: () => window.api.listDevis(),
@@ -73,6 +90,9 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
+  // Client choisi dans la liste deroulante de la recherche (voir
+  // RechercheClient.jsx) : { cle, nom, code } ou null.
+  const [clientFiltre, setClientFiltre] = useState(() => memoire.client);
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const [showFilters, setShowFilters] = useState(false);
   const [status, setStatus] = useState(null);
@@ -86,6 +106,11 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
   // remontage du composant (retour depuis "Modifier") ne doivent
   // reinitialiser ce que l'utilisateur a deja ouvert/ferme a la main.
   const [expandedYears, setExpandedYears] = useState(() => memoire.annees || new Set());
+  // Mois ouverts a l'interieur des annees (22/12/2026), memes regles que
+  // les annees : le mois le plus recent est ouvert au tout premier chargement.
+  const [expandedMonths, setExpandedMonths] = useState(() => memoire.mois || new Set());
+  // Nombre de factures/achats coches pour le comptable (facture seulement).
+  const [resumeComptable, setResumeComptable] = useState(null);
   // Vrai seulement avant le tout premier chargement : un refresh() declenche
   // ensuite par une action (suppression...) ne doit pas remplacer toute la
   // liste par "Chargement..." le temps de recharger, sinon le panneau
@@ -97,6 +122,12 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
     if (premierAffichageRef.current) setLoading(true);
     const list = await doc.lister();
     setInvoices(list);
+    if (doc.comptable) window.api.resumeComptable().then(setResumeComptable).catch(() => {});
+    if (memoire.mois === null) {
+      const mois = list.map((f) => (f.date || "").slice(0, 7)).filter((m) => /^\d{4}-\d{2}$/.test(m));
+      memoire.mois = new Set(mois.length ? [mois.sort().slice(-1)[0]] : []);
+      setExpandedMonths(memoire.mois);
+    }
     if (memoire.annees === null) {
       const annees = list.map((f) => (f.date || "").slice(0, 4)).filter((a) => /^\d{4}$/.test(a));
       const plusRecente = annees.length ? annees.sort().slice(-1)[0] : String(new Date().getFullYear());
@@ -115,6 +146,44 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
       memoire.annees = next;
       return next;
     });
+  }
+
+  // Choisir un client ouvre les annees et mois ou il a des documents (sinon
+  // ses factures pourraient rester cachees dans des annees repliees).
+  function choisirClient(c) {
+    memoire.client = c;
+    setClientFiltre(c);
+    if (!c) return;
+    const siens = invoices.filter((f) => cleClient(f.client) === c.cle);
+    const annees = siens.map((f) => (/^\d{4}$/.test((f.date || "").slice(0, 4)) ? f.date.slice(0, 4) : "Sans date"));
+    const mois = siens.map((f) => (f.date || "").slice(0, 7)).filter((m) => /^\d{4}-\d{2}$/.test(m));
+    setExpandedYears((prev) => (memoire.annees = new Set([...prev, ...annees])));
+    setExpandedMonths((prev) => (memoire.mois = new Set([...prev, ...mois])));
+  }
+
+  function toggleMonth(cle) {
+    setExpandedMonths((prev) => {
+      const next = new Set(prev);
+      if (next.has(cle)) next.delete(cle);
+      else next.add(cle);
+      memoire.mois = next;
+      return next;
+    });
+  }
+
+  // Coche/decoche une ou plusieurs factures pour le comptable : mise a jour
+  // immediate a l'ecran, puis enregistrement (et synchro) cote application.
+  async function cocherComptable(ids, aEnvoyer) {
+    const cibles = new Set(ids);
+    setInvoices((liste) =>
+      liste.map((f) => (cibles.has(f.id) ? { ...f, comptable: { ...(f.comptable || {}), aEnvoyer } } : f))
+    );
+    try {
+      setResumeComptable(await window.api.cocherComptable("vente", ids, aEnvoyer));
+    } catch (err) {
+      setStatus({ kind: "error", text: String(err?.message || err) });
+      await refresh();
+    }
   }
 
   useEffect(() => {
@@ -156,6 +225,7 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
 
     return invoices
       .filter((f) => {
+        if (clientFiltre && cleClient(f.client) !== clientFiltre.cle) return false;
         if (
           q &&
           !(f.numero || "").toLowerCase().includes(q) &&
@@ -186,7 +256,7 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
             (b.date || "").localeCompare(a.date || "") || (b.createdAt || "").localeCompare(a.createdAt || "")
           : (b.numero || "").localeCompare(a.numero || "", "fr", { numeric: true })
       );
-  }, [invoices, query, filters, typeDocument]);
+  }, [invoices, query, filters, typeDocument, clientFiltre]);
 
   // Regroupe les factures (deja filtrees) par annee de la facture, du plus
   // recent au plus ancien, pour l'affichage en barres pliables/depliables —
@@ -206,11 +276,30 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
         if (b[0] === "Sans date") return -1;
         return b[0].localeCompare(a[0]);
       })
-      .map(([year, rows]) => ({
-        year,
-        rows,
-        totalTtc: rows.reduce((s, f) => s + (f.totaux?.ttc || 0), 0),
-      }));
+      .map(([year, rows]) => {
+        // Sous-groupes par mois (22/12/2026), du plus recent au plus ancien ;
+        // l'ordre des factures (voir `filtered`) est garde dans chaque mois.
+        const parMois = new Map();
+        for (const f of rows) {
+          const cle = /^\d{4}-\d{2}/.test(f.date || "") ? f.date.slice(0, 7) : "Sans date";
+          if (!parMois.has(cle)) parMois.set(cle, []);
+          parMois.get(cle).push(f);
+        }
+        const months = [...parMois.entries()]
+          .sort((a, b) => (a[0] === "Sans date" ? 1 : b[0] === "Sans date" ? -1 : b[0].localeCompare(a[0])))
+          .map(([cle, lignes]) => ({
+            cle: year === "Sans date" ? "sans-date" : cle,
+            label: cle === "Sans date" ? "Sans date" : formatMois(cle),
+            rows: lignes,
+            totalTtc: lignes.reduce((s, f) => s + (f.totaux?.ttc || 0), 0),
+          }));
+        return {
+          year,
+          rows,
+          months,
+          totalTtc: rows.reduce((s, f) => s + (f.totaux?.ttc || 0), 0),
+        };
+      });
   }, [filtered]);
 
   async function handleOpenPdf(id) {
@@ -271,12 +360,13 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
       </div>
 
       <div className="invoices-search-row">
-        <input
-          type="text"
-          className="invoices-search"
-          placeholder="Rechercher par client, code client ou numero..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
+        <RechercheClient
+          documents={invoices}
+          query={query}
+          onQuery={setQuery}
+          client={clientFiltre}
+          onClient={choisirClient}
+          unite={doc.unite}
         />
         <button type="button" className="btn secondary" onClick={() => setShowFilters((v) => !v)}>
           Filtres{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
@@ -331,7 +421,7 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
 
       {filtered.length === 0 ? (
         <p className="subtitle">
-          {query || activeFilterCount > 0
+          {query || clientFiltre || activeFilterCount > 0
             ? doc.aucunFiltre
             : doc.aucun}
         </p>
@@ -355,73 +445,138 @@ export default function InvoicesList({ typeDocument = "facture", onEdit, onNew }
                 <span className="invoices-year-total">{fmt(g.totalTtc)} DT</span>
               </button>
 
-              {isOpen && (
-                <div className="table-scroll">
-                  <table className="invoices-table">
-                    <thead>
-                      <tr>
-                        <th>N&deg;</th>
-                        <th>Date</th>
-                        <th>Client</th>
-                        <th className="num">Total T.T.C</th>
-                        <th></th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {g.rows.map((f) => (
-                        <tr key={f.id}>
-                          <td>{f.numero}</td>
-                          <td>{formatDate(f.date)}</td>
-                          <td>{nomClient(f.client)}</td>
-                          <td className="num">{fmt(f.totaux?.ttc)} DT</td>
-                          <td className="invoices-actions">
-                            <button
-                              type="button"
-                              className="btn secondary"
-                              onClick={() => handlePrint(f.id)}
-                              disabled={printingId === f.id}
-                            >
-                              {printingId === f.id ? "Impression..." : "Imprimer"}
-                            </button>
-                            <button type="button" className="btn secondary" onClick={() => handleOpenPdf(f.id)}>
-                              Revoir le PDF
-                            </button>
-                            <button type="button" className="btn secondary" onClick={() => onEdit?.(f.id)}>
-                              Modifier
-                            </button>
-                            {confirmDeleteId === f.id ? (
-                              <>
-                                <button type="button" className="btn link" onClick={() => handleDelete(f.id)}>
-                                  Confirmer
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn secondary"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                >
-                                  Annuler
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn icon"
-                                onClick={() => setConfirmDeleteId(f.id)}
-                                aria-label={doc.labelSupprimer}
-                              >
-                                &times;
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+              {isOpen &&
+                g.months.map((m) => {
+                  const moisOuvert = expandedMonths.has(m.cle) || g.year === "Sans date";
+                  const cochees = m.rows.filter((f) => f.comptable?.aEnvoyer).length;
+                  const envoyees = m.rows.filter((f) => f.comptable?.envoyeLe).length;
+                  return (
+                    <div key={m.cle} className="invoices-month-group">
+                      <div className="invoices-month-bar">
+                        {doc.comptable && (
+                          <input
+                            type="checkbox"
+                            className="coche-comptable"
+                            title="Cocher tout le mois pour le comptable"
+                            aria-label={`Cocher toutes les factures de ${m.label} pour le comptable`}
+                            checked={cochees === m.rows.length}
+                            ref={(el) => {
+                              if (el) el.indeterminate = cochees > 0 && cochees < m.rows.length;
+                            }}
+                            onChange={(e) => cocherComptable(m.rows.map((f) => f.id), e.target.checked)}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          className="invoices-month-toggle"
+                          onClick={() => toggleMonth(m.cle)}
+                          aria-expanded={moisOuvert}
+                        >
+                          <span className={`invoices-year-arrow ${moisOuvert ? "open" : ""}`}>&#9656;</span>
+                          <span className="invoices-month-label">{m.label}</span>
+                          <span className="invoices-year-count">
+                            {m.rows.length} {doc.unite}
+                            {m.rows.length > 1 && doc.unite !== "devis" ? "s" : ""}
+                            {doc.comptable && cochees > 0 ? ` · ${cochees} cochée${cochees > 1 ? "s" : ""}` : ""}
+                            {doc.comptable && envoyees > 0 ? ` · ${envoyees} envoyée${envoyees > 1 ? "s" : ""}` : ""}
+                          </span>
+                          <span className="invoices-year-total">{fmt(m.totalTtc)} DT</span>
+                        </button>
+                      </div>
+
+                      {moisOuvert && (
+                        <div className="table-scroll">
+                          <table className="invoices-table">
+                            <thead>
+                              <tr>
+                                <th>N&deg;</th>
+                                <th>Date</th>
+                                <th>Client</th>
+                                <th className="num">Total T.T.C</th>
+                                <th></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {m.rows.map((f) => (
+                                <tr key={f.id} className={doc.comptable && f.comptable?.aEnvoyer ? "row-cochee" : ""}>
+                                  <td>
+                                    {doc.comptable ? (
+                                      <label className="coche-comptable-label" title="À envoyer au comptable">
+                                        <input
+                                          type="checkbox"
+                                          className="coche-comptable"
+                                          checked={!!f.comptable?.aEnvoyer}
+                                          onChange={(e) => cocherComptable([f.id], e.target.checked)}
+                                        />
+                                        {f.numero}
+                                      </label>
+                                    ) : (
+                                      f.numero
+                                    )}
+                                    {doc.comptable && f.comptable?.envoyeLe && (
+                                      <span className="badge badge-envoyee" title="Déjà envoyée au comptable">
+                                        Envoyée le {formatDateCourte(f.comptable.envoyeLe)}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td>{formatDate(f.date)}</td>
+                                  <td>{nomClient(f.client)}</td>
+                                  <td className="num">{fmt(f.totaux?.ttc)} DT</td>
+                                  <td className="invoices-actions">
+                                    <button
+                                      type="button"
+                                      className="btn secondary"
+                                      onClick={() => handlePrint(f.id)}
+                                      disabled={printingId === f.id}
+                                    >
+                                      {printingId === f.id ? "Impression..." : "Imprimer"}
+                                    </button>
+                                    <button type="button" className="btn secondary" onClick={() => handleOpenPdf(f.id)}>
+                                      Revoir le PDF
+                                    </button>
+                                    <button type="button" className="btn secondary" onClick={() => onEdit?.(f.id)}>
+                                      Modifier
+                                    </button>
+                                    {confirmDeleteId === f.id ? (
+                                      <>
+                                        <button type="button" className="btn link" onClick={() => handleDelete(f.id)}>
+                                          Confirmer
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn secondary"
+                                          onClick={() => setConfirmDeleteId(null)}
+                                        >
+                                          Annuler
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        className="btn icon"
+                                        onClick={() => setConfirmDeleteId(f.id)}
+                                        aria-label={doc.labelSupprimer}
+                                      >
+                                        &times;
+                                      </button>
+                                    )}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
             </div>
           );
         })
+      )}
+
+      {doc.comptable && (
+        <ExportComptable resume={resumeComptable} onResume={setResumeComptable} onApresExport={refresh} />
       )}
     </div>
   );

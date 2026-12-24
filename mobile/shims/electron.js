@@ -43,6 +43,7 @@ const ATTENTES = {
   "backup:export": "Creation de la sauvegarde...",
   "backup:import": "Restauration...",
   "payments:scan": "Lecture des releves...",
+  "comptable:exporter": "Preparation de l'envoi au comptable...",
 };
 
 export const ipcMain = {

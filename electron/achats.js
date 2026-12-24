@@ -125,6 +125,22 @@ function deleteAchat(id) {
 
 // Remplace tout l'historique par une liste deja fusionnee avec le distant
 // (voir syncOrchestrator.js).
+// Suivi de l'envoi au comptable (voir lib/exportComptable.js) :
+// comptable = { aEnvoyer: bool (case cochee), envoyeLe: "AAAA-MM-JJ" ou "" }.
+// Ne touche pas au reste de l'achat ; updatedAt avance pour que
+// la case cochee / la date d'envoi se retrouvent sur les autres postes.
+function setComptable(id, patch = {}) {
+  const idx = achats.findIndex((a) => a.id === id && !a.deletedAt);
+  if (idx === -1) return null;
+  const actuel = achats[idx].comptable || {};
+  const comptable = { aEnvoyer: !!actuel.aEnvoyer, envoyeLe: actuel.envoyeLe || "" };
+  if (patch.aEnvoyer !== undefined) comptable.aEnvoyer = !!patch.aEnvoyer;
+  if (patch.envoyeLe !== undefined) comptable.envoyeLe = String(patch.envoyeLe || "");
+  achats[idx] = { ...achats[idx], comptable, updatedAt: new Date().toISOString() };
+  persist();
+  return achats[idx];
+}
+
 function remplacerTousLesAchats(nouveaux) {
   achats = nouveaux;
   persist();
@@ -138,4 +154,5 @@ module.exports = {
   updateAchat,
   deleteAchat,
   remplacerTousLesAchats,
+  setComptable,
 };

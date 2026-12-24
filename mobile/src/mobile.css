@@ -277,6 +277,20 @@ body.mobile .main { height: 100%; }
   body.mobile table.invoices-table:has(td.invoices-actions) td select { width: 100%; }
 }
 
+/* ---- Mois des onglets Factures/Achats et barre "Envoi au comptable" ---- */
+@media (max-width: 899px) {
+  body.mobile .invoices-month-group { margin-left: 6px; }
+  body.mobile .invoices-month-toggle { flex-wrap: wrap; gap: 4px 10px; padding: 9px 12px; }
+  body.mobile .coche-comptable { width: 22px !important; height: 22px; }
+  body.mobile table.invoices-table:has(td.invoices-actions) td .badge-envoyee { margin-left: 6px; font-weight: 600; }
+  body.mobile .export-comptable { bottom: 8px; padding: 10px 12px; }
+  body.mobile .recherche-client { max-width: none; }
+  body.mobile .recherche-client .recherche-client-input { min-height: 34px; }
+  body.mobile .recherche-client-option { padding: 10px 9px; font-size: 15px; }
+  body.mobile .export-comptable-actions { width: 100%; }
+  body.mobile .export-comptable-actions .btn.primary { flex: 1; min-height: 42px; }
+}
+
 /* ---- Lignes de facture / de bon de livraison : une fiche par ligne ---- */
 @media (max-width: 899px) {
   body.mobile table.lignes-editor { display: block; border: none; background: none; box-shadow: none; border-radius: 0; }

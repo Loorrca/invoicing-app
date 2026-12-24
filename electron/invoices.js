@@ -173,6 +173,22 @@ function deleteInvoice(id) {
 // (voir electron/lib/syncOrchestrator.js). Contrairement a addInvoice /
 // updateInvoice, ne stamp rien : les enregistrements arrivent deja avec leur
 // propre updatedAt, fixe par le poste qui les a vraiment crees/modifies.
+// Suivi de l'envoi au comptable (voir lib/exportComptable.js) :
+// comptable = { aEnvoyer: bool (case cochee), envoyeLe: "AAAA-MM-JJ" ou "" }.
+// Ne touche ni au PDF ni au reste de la facture ; updatedAt avance pour que
+// la case cochee / la date d'envoi se retrouvent sur les autres postes.
+function setComptable(id, patch = {}) {
+  const idx = invoices.findIndex((f) => f.id === id && !f.deletedAt);
+  if (idx === -1) return null;
+  const actuel = invoices[idx].comptable || {};
+  const comptable = { aEnvoyer: !!actuel.aEnvoyer, envoyeLe: actuel.envoyeLe || "" };
+  if (patch.aEnvoyer !== undefined) comptable.aEnvoyer = !!patch.aEnvoyer;
+  if (patch.envoyeLe !== undefined) comptable.envoyeLe = String(patch.envoyeLe || "");
+  invoices[idx] = { ...invoices[idx], comptable, updatedAt: new Date().toISOString() };
+  persist();
+  return invoices[idx];
+}
+
 function remplacerToutesLesFactures(nouvelles) {
   invoices = nouvelles;
   persist();
@@ -188,4 +204,5 @@ module.exports = {
   updateInvoice,
   deleteInvoice,
   remplacerToutesLesFactures,
+  setComptable,
 };

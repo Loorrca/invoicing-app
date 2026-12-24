@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import ExportComptable, { formatDateCourte } from "../components/ExportComptable.jsx";
 import { REGIMES_RS, TAUX_RS_POSSIBLES, TAUX_TVA_ACHAT, montantsAchat, retenueAchat } from "../utils/retenueAchats.js";
 import { FormulaireFournisseur } from "./Fournisseurs.jsx";
 
@@ -275,6 +276,15 @@ export default function Achats({ companies = [], activeCompany = null }) {
   // Export TEJ : { entrepriseId, mois: "AAAA-MM", apercu, resultat, erreur }
   const [tej, setTej] = useState(null);
 
+  // Annees / mois depliees (22/12/2026, meme presentation que l'onglet
+  // Factures) : null tant que la liste n'a pas ete chargee une premiere fois,
+  // puis l'annee et le mois les plus recents sont ouverts.
+  const [anneesOuvertes, setAnneesOuvertes] = useState(null);
+  const [moisOuverts, setMoisOuverts] = useState(null);
+
+  // Nombre de factures/achats coches pour le comptable (voir ExportComptable.jsx).
+  const [resumeComptable, setResumeComptable] = useState(null);
+
   async function refresh() {
     setLoading(true);
     const [listeAchats, listeFournisseurs] = await Promise.all([
@@ -283,7 +293,35 @@ export default function Achats({ companies = [], activeCompany = null }) {
     ]);
     setAchats(listeAchats);
     setFournisseurs(listeFournisseurs);
+    const mois = listeAchats.map((a) => (a.date || "").slice(0, 7)).filter((m) => /^\d{4}-\d{2}$/.test(m)).sort();
+    const dernier = mois[mois.length - 1];
+    setAnneesOuvertes((v) => v || new Set(dernier ? [dernier.slice(0, 4)] : []));
+    setMoisOuverts((v) => v || new Set(dernier ? [dernier] : []));
+    window.api.resumeComptable().then(setResumeComptable).catch(() => {});
     setLoading(false);
+  }
+
+  function basculer(setter, cle) {
+    setter((prev) => {
+      const next = new Set(prev || []);
+      if (next.has(cle)) next.delete(cle);
+      else next.add(cle);
+      return next;
+    });
+  }
+
+  // Coche/decoche des achats pour le comptable (mise a jour immediate a
+  // l'ecran, puis enregistrement et synchro cote application).
+  async function cocherComptable(ids, aEnvoyer) {
+    if (ids.length === 0) return;
+    const cibles = new Set(ids);
+    setAchats((liste) => liste.map((a) => (cibles.has(a.id) ? { ...a, comptable: { ...(a.comptable || {}), aEnvoyer } } : a)));
+    try {
+      setResumeComptable(await window.api.cocherComptable("achat", ids, aEnvoyer));
+    } catch (err) {
+      setStatus({ kind: "error", text: String(err?.message || err) });
+      await refresh();
+    }
   }
 
   useEffect(() => {
@@ -292,23 +330,31 @@ export default function Achats({ companies = [], activeCompany = null }) {
 
   const total = useMemo(() => achats.reduce((s, a) => s + (Number(a.montant) || 0), 0), [achats]);
 
-  // Regroupement par mois (ex. "Novembre 2026 : 1 240,500 DT") pour suivre
-  // l'evolution des depenses de matieres premieres dans le temps, plutot
-  // qu'un seul total cumule. Les achats sans date exploitable tombent dans
-  // un groupe "Sans date" place en dernier.
-  const parMois = useMemo(() => {
-    const totauxParCle = new Map();
+  // Regroupement par annee puis par mois (ex. "Novembre 2026 : 1 240,500
+  // DT"), comme l'onglet Factures depuis le 22/12/2026 : suit l'evolution des
+  // depenses et sert a cocher les achats a envoyer au comptable. Les achats
+  // sans date exploitable tombent dans un groupe "Sans date" place en dernier.
+  const parAnnee = useMemo(() => {
+    const annees = new Map();
     for (const a of achats) {
       const cle = /^\d{4}-\d{2}/.test(a.date || "") ? a.date.slice(0, 7) : "Sans date";
-      totauxParCle.set(cle, (totauxParCle.get(cle) || 0) + (Number(a.montant) || 0));
+      const annee = cle === "Sans date" ? cle : cle.slice(0, 4);
+      if (!annees.has(annee)) annees.set(annee, new Map());
+      const mois = annees.get(annee);
+      if (!mois.has(cle)) mois.set(cle, []);
+      mois.get(cle).push(a);
     }
-    return [...totauxParCle.entries()]
-      .sort(([cleA], [cleB]) => {
-        if (cleA === "Sans date") return 1;
-        if (cleB === "Sans date") return -1;
-        return cleB.localeCompare(cleA);
-      })
-      .map(([cle, montant]) => ({ cle, label: cle === "Sans date" ? cle : formatMois(cle), montant }));
+    const ordre = (x, y) => (x === "Sans date" ? 1 : y === "Sans date" ? -1 : y.localeCompare(x));
+    const somme = (liste) => liste.reduce((s, a) => s + (Number(a.montant) || 0), 0);
+    return [...annees.entries()]
+      .sort(([x], [y]) => ordre(x, y))
+      .map(([annee, mois]) => {
+        const listeMois = [...mois.entries()]
+          .sort(([x], [y]) => ordre(x, y))
+          .map(([cle, lignes]) => ({ cle, label: cle === "Sans date" ? cle : formatMois(cle), lignes, montant: somme(lignes) }));
+        const toutes = listeMois.flatMap((m) => m.lignes);
+        return { annee, mois: listeMois, nombre: toutes.length, montant: somme(toutes) };
+      });
   }, [achats]);
 
   async function handleVoirPhoto(achat) {
@@ -511,92 +557,169 @@ export default function Achats({ companies = [], activeCompany = null }) {
           {achats.length > 0 ? `Total : ${formatMontant(total)} DT` : ""}
         </span>
       </h2>
-      {parMois.length > 0 && (
-        <ul className="achats-mois-liste">
-          {parMois.map((m) => (
-            <li key={m.cle}>
-              <span className="achats-mois-label">{m.label}</span>
-              <span className="achats-mois-montant">{formatMontant(m.montant)} DT</span>
-            </li>
-          ))}
-        </ul>
-      )}
       {achats.length === 0 ? (
         <p className="subtitle">Aucun achat enregistre pour le moment.</p>
       ) : (
-        <table className="invoices-table">
-          <thead>
-            <tr>
-              <th>Date</th>
-              <th>Entreprise</th>
-              <th>Fournisseur</th>
-              <th>N° facture</th>
-              <th>Montant</th>
-              <th>Retenue</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {achats.map((a) => {
-              const fournisseur = fournisseurParId(a.fournisseurId);
-              const rs = retenueAchat(a, fournisseur);
-              return (
-              <tr key={a.id}>
-                <td>{a.date ? new Date(a.date).toLocaleDateString("fr-FR") : "—"}</td>
-                <td>{nomEntreprise(a.entrepriseId) || <span className="subtitle">à choisir</span>}</td>
-                <td dir={/[؀-ۿ]/.test(fournisseur?.nom || "") ? "rtl" : "ltr"}>
-                  {fournisseur?.nom || <span className="subtitle">à choisir</span>}
-                </td>
-                <td>{a.numeroFacture || "—"}</td>
-                <td style={{ fontWeight: 600 }}>{formatMontant(a.montant)}</td>
-                <td>
-                  {rs.applique ? (
-                    rs.taux === null ? (
-                      <span className="badge badge-probable">{rs.probleme || "à compléter"}</span>
-                    ) : (
-                      `${formatTaux(rs.taux)} · ${formatMontant(rs.montantRSM / 1000)}`
-                    )
-                  ) : (
-                    "—"
-                  )}
-                </td>
-                <td className="invoices-actions">
-                  <button type="button" className="btn secondary" onClick={() => startEdition(a)}>
-                    Modifier
-                  </button>
-                  {/* Photo uniquement pour les achats saisis avant le 6/12/2026,
-                      via l'ancienne page mobile (supprimee depuis). */}
-                  {a.photoFileId && (
-                    <button type="button" className="btn secondary" onClick={() => handleVoirPhoto(a)}>
-                      Voir la photo
-                    </button>
-                  )}
-                  {confirmSuppressionId === a.id ? (
-                    <>
-                      <button type="button" className="btn link" onClick={() => handleSupprimer(a.id)}>
-                        Confirmer
-                      </button>
-                      <button type="button" className="btn secondary" onClick={() => setConfirmSuppressionId(null)}>
-                        Annuler
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn icon"
-                      onClick={() => setConfirmSuppressionId(a.id)}
-                      aria-label="Supprimer cet achat"
-                    >
-                      &times;
-                    </button>
-                  )}
-                </td>
-              </tr>
-              );
-            })}
-          </tbody>
-        </table>
+        parAnnee.map((g) => {
+          const anneeOuverte = anneesOuvertes?.has(g.annee) || g.annee === "Sans date";
+          return (
+            <div key={g.annee} className="invoices-year-group">
+              <button
+                type="button"
+                className="invoices-year-bar"
+                onClick={() => basculer(setAnneesOuvertes, g.annee)}
+                aria-expanded={anneeOuverte}
+              >
+                <span className={`invoices-year-arrow ${anneeOuverte ? "open" : ""}`}>&#9656;</span>
+                <span className="invoices-year-label">{g.annee}</span>
+                <span className="invoices-year-count">
+                  {g.nombre} achat{g.nombre > 1 ? "s" : ""}
+                </span>
+                <span className="invoices-year-total">{formatMontant(g.montant)} DT</span>
+              </button>
+
+              {anneeOuverte &&
+                g.mois.map((m) => {
+                  const moisOuvert = moisOuverts?.has(m.cle) || m.cle === "Sans date";
+                  // "Tout cocher" ne concerne que les achats de l'entreprise
+                  // active : l'export part entreprise par entreprise.
+                  const deLEntreprise = m.lignes.filter((a) => a.entrepriseId === activeCompany?.id);
+                  const cochesEntreprise = deLEntreprise.filter((a) => a.comptable?.aEnvoyer).length;
+                  const cochesMois = m.lignes.filter((a) => a.comptable?.aEnvoyer).length;
+                  const envoyesMois = m.lignes.filter((a) => a.comptable?.envoyeLe).length;
+                  const nomActive = activeCompany?.company_name?.trim() || "l'entreprise active";
+                  return (
+                    <div key={m.cle} className="invoices-month-group">
+                      <div className="invoices-month-bar">
+                        <input
+                          type="checkbox"
+                          className="coche-comptable"
+                          title={`Cocher les achats ${nomActive} du mois pour le comptable`}
+                          aria-label={`Cocher les achats ${nomActive} de ${m.label} pour le comptable`}
+                          disabled={deLEntreprise.length === 0}
+                          checked={deLEntreprise.length > 0 && cochesEntreprise === deLEntreprise.length}
+                          ref={(el) => {
+                            if (el) el.indeterminate = cochesEntreprise > 0 && cochesEntreprise < deLEntreprise.length;
+                          }}
+                          onChange={(e) => cocherComptable(deLEntreprise.map((a) => a.id), e.target.checked)}
+                        />
+                        <button
+                          type="button"
+                          className="invoices-month-toggle"
+                          onClick={() => basculer(setMoisOuverts, m.cle)}
+                          aria-expanded={moisOuvert}
+                        >
+                          <span className={`invoices-year-arrow ${moisOuvert ? "open" : ""}`}>&#9656;</span>
+                          <span className="invoices-month-label">{m.label}</span>
+                          <span className="invoices-year-count">
+                            {m.lignes.length} achat{m.lignes.length > 1 ? "s" : ""}
+                            {cochesMois > 0 ? ` · ${cochesMois} coché${cochesMois > 1 ? "s" : ""}` : ""}
+                            {envoyesMois > 0 ? ` · ${envoyesMois} envoyé${envoyesMois > 1 ? "s" : ""}` : ""}
+                          </span>
+                          <span className="invoices-year-total">{formatMontant(m.montant)} DT</span>
+                        </button>
+                      </div>
+
+                      {moisOuvert && (
+                        <div className="table-scroll">
+                          <table className="invoices-table">
+                            <thead>
+                              <tr>
+                                <th>Date</th>
+                                <th>Entreprise</th>
+                                <th>Fournisseur</th>
+                                <th>N° facture</th>
+                                <th>Montant</th>
+                                <th>Retenue</th>
+                                <th></th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                    {m.lignes.map((a) => {
+                      const fournisseur = fournisseurParId(a.fournisseurId);
+                      const rs = retenueAchat(a, fournisseur);
+                      return (
+                      <tr key={a.id} className={a.comptable?.aEnvoyer ? "row-cochee" : ""}>
+                        <td>
+                          <label className="coche-comptable-label" title="À envoyer au comptable">
+                            <input
+                              type="checkbox"
+                              className="coche-comptable"
+                              checked={!!a.comptable?.aEnvoyer}
+                              onChange={(e) => cocherComptable([a.id], e.target.checked)}
+                            />
+                            {a.date ? new Date(a.date).toLocaleDateString("fr-FR") : "—"}
+                          </label>
+                          {a.comptable?.envoyeLe && (
+                            <span className="badge badge-envoyee" title="Déjà envoyé au comptable">
+                              Envoyé le {formatDateCourte(a.comptable.envoyeLe)}
+                            </span>
+                          )}
+                        </td>
+                        <td>{nomEntreprise(a.entrepriseId) || <span className="subtitle">à choisir</span>}</td>
+                        <td dir={/[؀-ۿ]/.test(fournisseur?.nom || "") ? "rtl" : "ltr"}>
+                          {fournisseur?.nom || <span className="subtitle">à choisir</span>}
+                        </td>
+                        <td>{a.numeroFacture || "—"}</td>
+                        <td style={{ fontWeight: 600 }}>{formatMontant(a.montant)}</td>
+                        <td>
+                          {rs.applique ? (
+                            rs.taux === null ? (
+                              <span className="badge badge-probable">{rs.probleme || "à compléter"}</span>
+                            ) : (
+                              `${formatTaux(rs.taux)} · ${formatMontant(rs.montantRSM / 1000)}`
+                            )
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="invoices-actions">
+                          <button type="button" className="btn secondary" onClick={() => startEdition(a)}>
+                            Modifier
+                          </button>
+                          {/* Photo uniquement pour les achats saisis avant le 6/12/2026,
+                              via l'ancienne page mobile (supprimee depuis). */}
+                          {a.photoFileId && (
+                            <button type="button" className="btn secondary" onClick={() => handleVoirPhoto(a)}>
+                              Voir la photo
+                            </button>
+                          )}
+                          {confirmSuppressionId === a.id ? (
+                            <>
+                              <button type="button" className="btn link" onClick={() => handleSupprimer(a.id)}>
+                                Confirmer
+                              </button>
+                              <button type="button" className="btn secondary" onClick={() => setConfirmSuppressionId(null)}>
+                                Annuler
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn icon"
+                              onClick={() => setConfirmSuppressionId(a.id)}
+                              aria-label="Supprimer cet achat"
+                            >
+                              &times;
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                      );
+                    })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          );
+        })
       )}
+
+      <ExportComptable resume={resumeComptable} onResume={setResumeComptable} onApresExport={refresh} />
 
       {edition && (
         <div className="modal-overlay" onClick={() => setEdition(null)}>
